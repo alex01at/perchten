@@ -1,6 +1,32 @@
 (() => {
     let state = null;
     let activeTab = 'verein';
+    let selectedGender = 'maennlich';
+
+    // Einfache, stilisierte Silhouetten statt Fotos/KI-Bildern - bewusst abstrakt, damit sie zur
+    // Linien-/Flächen-Optik des restlichen UI passen und nicht wie eingeklebte Fremdbilder wirken
+    // (Lehre aus dem gescheiterten Starforge-Sprite-Versuch). Zeigt den "noch ganz normalen
+    // Menschen" vor der ersten eigenen Perchten-Ausrüstung.
+    const AVATAR_SVG = {
+        maennlich: `<svg viewBox="0 0 140 220" xmlns="http://www.w3.org/2000/svg">
+            <path class="avatar-hair" d="M46 32 Q70 14 94 32 Q90 22 70 20 Q50 22 46 32 Z"/>
+            <circle class="avatar-head" cx="70" cy="44" r="26"/>
+            <rect class="avatar-body" x="44" y="70" width="52" height="68" rx="8"/>
+            <rect class="avatar-legs" x="47" y="136" width="19" height="64" rx="4"/>
+            <rect class="avatar-legs" x="74" y="136" width="19" height="64" rx="4"/>
+            <rect class="avatar-shoes" x="45" y="194" width="22" height="10" rx="3"/>
+            <rect class="avatar-shoes" x="73" y="194" width="22" height="10" rx="3"/>
+        </svg>`,
+        weiblich: `<svg viewBox="0 0 140 220" xmlns="http://www.w3.org/2000/svg">
+            <path class="avatar-hair" d="M44 30 Q70 8 96 30 Q92 18 70 16 Q48 18 44 30 Z"/>
+            <path class="avatar-hair" d="M44 30 Q38 68 50 98 L44 98 Q30 58 44 30 Z"/>
+            <path class="avatar-hair" d="M96 30 Q102 68 90 98 L96 98 Q110 58 96 30 Z"/>
+            <circle class="avatar-head" cx="70" cy="44" r="26"/>
+            <path class="avatar-body" d="M50 70 L90 70 L106 198 L34 198 Z"/>
+            <rect class="avatar-shoes" x="42" y="196" width="22" height="10" rx="3"/>
+            <rect class="avatar-shoes" x="76" y="196" width="22" height="10" rx="3"/>
+        </svg>`,
+    };
 
     const el = id => document.getElementById(id);
 
@@ -94,6 +120,7 @@
 
     function renderOnboarding() {
         el('onboarding-username').textContent = state.player.username;
+        el('avatar-display').innerHTML = AVATAR_SVG[state.player.gender] || AVATAR_SVG.maennlich;
         const personal = state.personal;
         const ready = personal.hasMaskeAndFell;
 
@@ -345,6 +372,15 @@
 
     // --- Events -------------------------------------------------------------
 
+    document.querySelectorAll('.gender-choice [data-gender]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            selectedGender = btn.dataset.gender;
+            document.querySelectorAll('.gender-choice [data-gender]').forEach(b => {
+                b.classList.toggle('selected', b.dataset.gender === selectedGender);
+            });
+        });
+    });
+
     el('login-submit').addEventListener('click', async () => {
         const username = el('login-username').value.trim();
         if (!username) {
@@ -352,7 +388,7 @@
             return;
         }
         try {
-            const res = await Api.post('/register', { deviceId: Api.getDeviceId(), username });
+            const res = await Api.post('/register', { deviceId: Api.getDeviceId(), username, gender: selectedGender });
             Api.setToken(res.token);
             await refresh();
         } catch (e) {

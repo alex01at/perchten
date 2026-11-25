@@ -45,7 +45,7 @@ function registerPlayer(array &$createdDeviceIds, string $prefix): array
     $deviceId = $prefix . '-' . bin2hex(random_bytes(4)) . '-' . time();
     $createdDeviceIds[] = $deviceId;
     $username = substr($prefix, 0, 14) . bin2hex(random_bytes(3));
-    $res = apiCall('POST', '/api/register', ['deviceId' => $deviceId, 'username' => $username]);
+    $res = apiCall('POST', '/api/register', ['deviceId' => $deviceId, 'username' => $username, 'gender' => 'weiblich']);
     if ($res['status'] !== 200) {
         throw new RuntimeException('Registrierung fehlgeschlagen: ' . json_encode($res));
     }
@@ -82,8 +82,14 @@ function giveStarterGear(PDO $pdo, string $deviceId): void
 echo "Test 1: Registrierung / Account-Übernahme-Schutz\n";
 $alex = registerPlayer($createdDeviceIds, 'alex');
 check($alex['token'] !== null, 'Registrierung liefert Token');
-$dupe = apiCall('POST', '/api/register', ['deviceId' => $alex['deviceId'], 'username' => 'zweitname']);
+$dupe = apiCall('POST', '/api/register', ['deviceId' => $alex['deviceId'], 'username' => 'zweitname', 'gender' => 'maennlich']);
 check($dupe['status'] === 409, 'Erneute Registrierung derselben device_id abgelehnt (409)');
+
+$badGender = apiCall('POST', '/api/register', ['deviceId' => 'bad-gender-' . bin2hex(random_bytes(4)), 'username' => 'xyz', 'gender' => 'ungültig']);
+check($badGender['status'] === 422, 'Ungültiges Geschlecht abgelehnt (422)');
+
+$alexState = apiCall('GET', '/api/state', null, $alex['token']);
+check($alexState['body']['player']['gender'] === 'weiblich', 'state() liefert das gewählte Geschlecht');
 
 // --- Test 2: Eigene Sammel-/Bastel-Schleife (Gate vor dem Vereinsleben) ---
 

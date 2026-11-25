@@ -22,7 +22,7 @@ final class Auth
      * danach separat, ob er einen Verein gründet oder sich bei einem bestehenden bewirbt (siehe
      * GameEngine::foundClub/applyToClub).
      */
-    public static function register(PDO $pdo, string $deviceId, string $username): array
+    public static function register(PDO $pdo, string $deviceId, string $username, string $gender): array
     {
         $deviceId = trim($deviceId);
         $username = trim($username);
@@ -35,6 +35,9 @@ final class Auth
         }
         if (!preg_match('/^[\p{L}\p{N} _-]+$/u', $username)) {
             Response::error('Name enthält ungültige Zeichen', 422);
+        }
+        if (!in_array($gender, ['maennlich', 'weiblich'], true)) {
+            Response::error('Bitte männlich oder weiblich wählen', 422);
         }
 
         $pdo->beginTransaction();
@@ -51,9 +54,9 @@ final class Auth
                 Response::error('Diese Geräte-ID ist bereits registriert', 409);
             }
 
-            $playerStmt = $pdo->prepare('INSERT INTO players (device_id, username) VALUES (?, ?)');
+            $playerStmt = $pdo->prepare('INSERT INTO players (device_id, username, gender) VALUES (?, ?, ?)');
             try {
-                $playerStmt->execute([$deviceId, $username]);
+                $playerStmt->execute([$deviceId, $username, $gender]);
             } catch (PDOException $e) {
                 if ((int) $e->getCode() === 23000 || str_contains($e->getMessage(), '1062')) {
                     $pdo->rollBack();

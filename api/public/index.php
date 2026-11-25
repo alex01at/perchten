@@ -28,7 +28,8 @@ $requirePlayer = fn (): array => Auth::requirePlayer($pdo);
 $router->post('/api/register', function (array $body) use ($pdo) {
     $deviceId = (string) ($body['deviceId'] ?? '');
     $username = (string) ($body['username'] ?? '');
-    Response::json(Auth::register($pdo, $deviceId, $username));
+    $gender = (string) ($body['gender'] ?? '');
+    Response::json(Auth::register($pdo, $deviceId, $username, $gender));
 });
 
 $router->get('/api/state', function () use ($pdo, $requirePlayer) {

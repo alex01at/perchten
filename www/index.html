@@ -14,6 +14,10 @@
         <h1>Perchten</h1>
         <p class="hint">Vom Außenseiter zum gern gebuchten Verein.</p>
         <input id="login-username" type="text" placeholder="Dein Name" maxlength="20">
+        <div class="gender-choice">
+            <button class="btn selected" id="gender-maennlich" data-gender="maennlich">Männlich</button>
+            <button class="btn" id="gender-weiblich" data-gender="weiblich">Weiblich</button>
+        </div>
         <button class="btn primary" id="login-submit">Los geht's</button>
         <p class="error-text" id="login-error"></p>
     </div>
@@ -21,6 +25,7 @@
     <!-- Noch kein eigener/kein Verein -->
     <div id="onboarding-screen" class="hidden" style="justify-content: flex-start; padding-top: 40px;">
         <h1>Willkommen, <span id="onboarding-username"></span></h1>
+        <div id="avatar-display"></div>
         <p class="hint" id="onboarding-hint"></p>
 
         <div class="panel" id="personal-panel" style="width: 100%; max-width: 360px; text-align: left;">

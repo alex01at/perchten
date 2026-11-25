@@ -770,7 +770,7 @@ final class GameEngine
 
         $playerId = (int) $player['id'];
         $result = [
-            'player' => ['id' => $playerId, 'username' => $player['username']],
+            'player' => ['id' => $playerId, 'username' => $player['username'], 'gender' => $player['gender']],
             'openEvents' => self::listOpenEvents($pdo)['events'],
             'equipmentCatalog' => self::equipmentCatalog($pdo)['equipmentCatalog'],
         ];
