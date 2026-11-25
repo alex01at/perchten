@@ -75,10 +75,13 @@
     }
 
     /* --- Charakter-Viewport: feste 500x800-Referenzgroesse, skaliert fuer die Anzeige --- */
+    /* Echte Canvas-Größe 550x872px (aus kopf_basis.png/basis_koerper.png) - Kopf+Körper sind
+       bereits zueinander ausgerichtet (gleiche Halsbreite/-position), siehe
+       scratchpad-Kompositions-Skript vom Einbau dieser beiden ersten echten Assets. */
     #char-viewport {
         position: relative;
-        width: 300px;
-        height: 480px;
+        width: 320px;
+        height: 507px;
         z-index: 1;
     }
     .layer {
@@ -115,7 +118,7 @@
        NAEHERUNGSWERTE anhand der Figur im Referenzbild, nach dem Einbau der echten PNGs in
        GIMP nachjustieren (siehe Hinweis unten im Script). */
     #layer-kopf, #layer-maske {
-        transform-origin: 50% 19%;
+        transform-origin: 50% 20%;
         animation: head-nod 3.6s ease-in-out infinite;
     }
     #layer-fell {
