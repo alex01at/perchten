@@ -92,11 +92,13 @@ input {
 }
 
 #avatar-display { margin: 4px 0 10px 0; }
-#avatar-display svg { width: 110px; height: auto; }
+#avatar-display svg, #avatar-display-main svg { width: 110px; height: auto; }
 .avatar-head { fill: var(--skin); }
 .avatar-hair { fill: var(--accent-dim); }
 .avatar-body, .avatar-legs { fill: var(--bg-panel-raised); stroke: var(--border); stroke-width: 2; }
 .avatar-shoes { fill: var(--border); }
+.avatar-mask-horn, .avatar-mask-face { fill: var(--accent-dim); }
+.avatar-fur { fill: var(--border); }
 
 .club-list {
     width: 100%;

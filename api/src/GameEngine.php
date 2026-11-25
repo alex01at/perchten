@@ -300,7 +300,16 @@ final class GameEngine
         }
 
         $clubId = (int) $pdo->lastInsertId();
-        self::transferPersonalEquipment($pdo, $playerId, $clubId, null);
+
+        // Der Obmann bekommt selbst einen club_members-Eintrag (Rolle "vorsteher") - trägt
+        // dadurch wie jedes andere Mitglied eigene, zuweisbare Ausrüstung (wichtig für den
+        // Avatar: ohne das gäbe es keinen Ort, an dem seine eigene Maske/Fell "getragen" würde)
+        // und zählt korrekt für Mitgliederzahl/Veranstaltungs-Eignungsprüfung mit.
+        $pdo->prepare("INSERT INTO club_members (club_id, player_id, role) VALUES (?, ?, 'vorsteher')")
+            ->execute([$clubId, $playerId]);
+        $obmannMemberId = (int) $pdo->lastInsertId();
+
+        self::transferPersonalEquipment($pdo, $playerId, $clubId, $obmannMemberId);
 
         return ['clubId' => $clubId];
     }
@@ -778,9 +787,17 @@ final class GameEngine
         $club = self::findClubAsObmann($pdo, $playerId);
         if ($club !== false) {
             $club = self::advanceClub($pdo, $club);
+            $ownMembership = self::findMembership($pdo, $playerId);
+
             $result['role'] = 'obmann';
             $result['club'] = self::clubView($pdo, $club);
             $result['applications'] = self::listApplications($pdo, $playerId)['applications'];
+            $result['membership'] = $ownMembership !== false ? [
+                'id' => (int) $ownMembership['id'],
+                'role' => $ownMembership['role'],
+                'level' => (int) $ownMembership['level'],
+                'status' => $ownMembership['status'],
+            ] : null;
 
             return $result;
         }

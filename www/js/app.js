@@ -28,6 +28,32 @@
         </svg>`,
     };
 
+    // Überlagerungen statt komplett neuer Bilder pro Ausrüstungsstand - zeigen auf derselben
+    // Silhouette, dass der "normale Mensch" jetzt eine eigene Maske trägt (geschnitzte Hörner +
+    // dunkleres Gesicht) bzw. ein Fell umgelegt hat (zottelige Schulterpartie).
+    const AVATAR_OVERLAY_MASKE =
+        `<polygon class="avatar-mask-horn" points="58,22 53,4 65,20"/>
+         <polygon class="avatar-mask-horn" points="82,22 87,4 75,20"/>
+         <ellipse class="avatar-mask-face" cx="70" cy="47" rx="19" ry="21"/>`;
+    const AVATAR_OVERLAY_FELL =
+        `<path class="avatar-fur" d="M40 70 L49 58 L56 71 L63 56 L70 71 L77 56 L84 71 L91 58 L100 70 L100 82 L40 82 Z"/>`;
+
+    function buildAvatarMarkup(gender, hasMaske, hasFell) {
+        const base = AVATAR_SVG[gender] || AVATAR_SVG.maennlich;
+        const overlay = (hasFell ? AVATAR_OVERLAY_FELL : '') + (hasMaske ? AVATAR_OVERLAY_MASKE : '');
+        return base.replace('</svg>', overlay + '</svg>');
+    }
+
+    function typeIdToKindMap() {
+        const map = {};
+        (state.equipmentCatalog || []).forEach(e => { map[e.equipmentTypeId] = e.kind; });
+        return map;
+    }
+
+    function equipmentHasKind(list, kind, kindMap) {
+        return (list || []).some(e => (e.type || kindMap[e.equipmentTypeId]) === kind);
+    }
+
     const el = id => document.getElementById(id);
 
     function showToast(message) {
@@ -120,8 +146,13 @@
 
     function renderOnboarding() {
         el('onboarding-username').textContent = state.player.username;
-        el('avatar-display').innerHTML = AVATAR_SVG[state.player.gender] || AVATAR_SVG.maennlich;
         const personal = state.personal;
+        const kindMap = typeIdToKindMap();
+        el('avatar-display').innerHTML = buildAvatarMarkup(
+            state.player.gender,
+            equipmentHasKind(personal.equipment, 'maske', kindMap),
+            equipmentHasKind(personal.equipment, 'fell', kindMap)
+        );
         const ready = personal.hasMaskeAndFell;
 
         el('onboarding-hint').textContent = ready
@@ -185,7 +216,19 @@
 
     function renderVereinTab() {
         const club = state.club;
+        const kindMap = typeIdToKindMap();
+        const ownEquipment = (club.equipment || []).filter(e => state.membership && e.assignedMemberId === state.membership.id);
+        const avatarMarkup = buildAvatarMarkup(
+            state.player.gender,
+            equipmentHasKind(ownEquipment, 'maske', kindMap),
+            equipmentHasKind(ownEquipment, 'fell', kindMap)
+        );
+
         let html = `
+            <div class="panel" style="text-align: center;">
+                <div id="avatar-display-main">${avatarMarkup}</div>
+                <div class="row-sub">Dein Auftritt als ${state.membership ? roleName(state.membership.role) : '...'}</div>
+            </div>
             <div class="panel">
                 <h2>${escapeHtml(club.name)}</h2>
                 <div class="row-sub">Level ${club.level} · Werkstatt Lv. ${club.workshopLevel} ·

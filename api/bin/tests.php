@@ -168,9 +168,9 @@ check($applyWhileMember['status'] === 409, 'Bewerbung als bereits aktives Mitgli
 
 // --- Test 4: Mitglieder-Obergrenze ---
 
-echo "Test 4: Mitglieder-Obergrenze (Level 1 -> Cap 4)\n";
+echo "Test 4: Mitglieder-Obergrenze (Level 1 -> Cap 4, Obmann zählt seit der 'vorsteher'-Zeile mit)\n";
 $fillers = [];
-$accepted = 1; // Lyra zählt schon
+$accepted = 2; // Obmann (vorsteher) + Lyra zählen schon
 for ($i = 0; $i < 4; $i++) {
     $p = registerPlayer($createdDeviceIds, 'fill' . $i);
     $fillers[] = $p;
@@ -186,7 +186,7 @@ for ($i = 0; $i < 4; $i++) {
         $accepted++;
     }
 }
-check($accepted === 4, "Verein hat genau 4 Mitglieder aufgenommen (Cap erreicht, war: $accepted)");
+check($accepted === 4, "Verein hat genau 4 Mitglieder aufgenommen, Obmann inklusive (Cap erreicht, war: $accepted)");
 
 // --- Test 5: Werkstatt - Kosten abbuchen, Material muss reichen ---
 
@@ -265,13 +265,12 @@ $eventId = (int) $pdo->lastInsertId();
 $applyEvent1 = apiCall('POST', '/api/events/apply', ['eventId' => $eventId], $alex['token']);
 check($applyEvent1['status'] === 200, 'Alex\' Verein bewirbt sich erfolgreich für die Veranstaltung');
 
-// Bobs Verein braucht ebenfalls Mitglieder + Ausrüstung, sonst scheitert die Bewerbung schon an
-// der Eignungsprüfung, nicht an der Auslosung - für den Test künstlich per DB ausgestattet.
+// Bobs Verein braucht ausreichend Ausrüstungsqualität, sonst scheitert die Bewerbung schon an
+// der Eignungsprüfung, nicht an der Auslosung - Mitglieder sind bereits durch Bobs eigenen
+// "vorsteher"-Eintrag (seit der Obmann-Avatar-Ausrüstung automatisch angelegt) gedeckt.
 $bobClubStmt = $pdo->prepare('SELECT id FROM clubs WHERE obmann_player_id = (SELECT id FROM players WHERE device_id = ?)');
 $bobClubStmt->execute([$bob['deviceId']]);
 $bobClubId = (int) $bobClubStmt->fetchColumn();
-$pdo->prepare("INSERT INTO club_members (club_id, player_id, role) VALUES (?, (SELECT id FROM players WHERE device_id = ?), 'treiber')")
-    ->execute([$bobClubId, $bob['deviceId']]);
 $pdo->prepare('INSERT INTO club_equipment (club_id, equipment_type_id, quality_level) VALUES (?, 1, 1)')->execute([$bobClubId]);
 
 $applyEvent2 = apiCall('POST', '/api/events/apply', ['eventId' => $eventId], $bob['token']);
