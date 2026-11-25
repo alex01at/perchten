@@ -100,6 +100,20 @@ input {
 .avatar-mask-horn, .avatar-mask-face { fill: var(--accent-dim); }
 .avatar-fur { fill: var(--border); }
 
+/* Echte Bild-Layer (Kopf+Körper), Seitenverhältnis 550:872 wie die Original-Assets */
+.avatar-real {
+    position: relative;
+    width: 140px;
+    height: 221px;
+    margin: 0 auto;
+}
+.avatar-real-layer {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    object-fit: contain;
+}
+
 .club-list {
     width: 100%;
     max-width: 360px;

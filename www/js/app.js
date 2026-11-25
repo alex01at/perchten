@@ -38,7 +38,26 @@
     const AVATAR_OVERLAY_FELL =
         `<path class="avatar-fur" d="M40 70 L49 58 L56 71 L63 56 L70 71 L77 56 L84 71 L91 58 L100 70 L100 82 L40 82 Z"/>`;
 
+    // Echte Bild-Layer (Kopf+Körper, an der Halsnaht ausgerichtet) - bisher nur für "männlich"
+    // vorhanden. Für "weiblich" bleibt die abstrakte SVG-Silhouette aktiv, bis auch dafür echte
+    // Assets da sind - lieber konsistent abstrakt als ein halbfertiges Bild-/Silhouetten-Gemisch
+    // (gleiche Lehre wie beim Starforge-Sprite-Versuch: nichts Unpassendes zusammenmischen).
+    const REAL_AVATAR_ASSETS = {
+        maennlich: { body: 'img/avatar/basis_koerper.png', head: 'img/avatar/kopf_basis.png' },
+    };
+
     function buildAvatarMarkup(gender, hasMaske, hasFell) {
+        const real = REAL_AVATAR_ASSETS[gender];
+        if (real) {
+            // Maske/Fell haben noch keine echten Bild-Layer - bis die da sind, zeigt der echte
+            // Avatar immer Körper+Kopf, der Ausrüstungsstand steht daneben als Text (siehe
+            // renderOnboarding/renderVereinTab), statt etwas Unpassendes zu überlagern.
+            return `<div class="avatar-real">
+                <img class="avatar-real-layer" src="${real.body}" alt="">
+                <img class="avatar-real-layer" src="${real.head}" alt="">
+            </div>`;
+        }
+
         const base = AVATAR_SVG[gender] || AVATAR_SVG.maennlich;
         const overlay = (hasFell ? AVATAR_OVERLAY_FELL : '') + (hasMaske ? AVATAR_OVERLAY_MASKE : '');
         return base.replace('</svg>', overlay + '</svg>');
