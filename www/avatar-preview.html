@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Perchten - Avatar-Vorschau</title>
+<style>
+    /*
+      Technische Vorschau/Kalibrier-Werkzeug für das Paper-Puppet-Layer-System, NICHT der
+      echte Spiel-Bildschirm (der liest später den tatsächlichen Ausrüstungsstand aus
+      www/js/app.js, siehe Kommentar ganz unten in diesem File). Hier geht es nur darum, mit
+      Platzhaltern zu pruefen, ob Stapel-Reihenfolge, Ausrichtung und Animation stimmen, BEVOR
+      echte PNGs aus GIMP eingebaut werden.
+
+      Alle Bild-Layer erwarten exakt 500x800px, transparent, exakt deckungsgleich mit
+      basis_koerper.png - siehe Pfade unten in ASSET_BASE. Solange eine Datei fehlt, zeigt die
+      Box stattdessen einen gestrichelten Platzhalter mit Beschriftung, damit die Vorschau auch
+      ohne fertige Kunst schon aussagekräftig ist.
+    */
+    :root {
+        --bg: #15110c;
+        --bg-panel: #221a12;
+        --bg-panel-raised: #2e2318;
+        --border: #4a3826;
+        --accent: #e2792a;
+        --accent-dim: #8a5a28;
+        --text: #f0e6d8;
+        --text-dim: #b8a890;
+        --ember: #ff9d4d;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+        margin: 0; padding: 0; height: 100%;
+        background: var(--bg); color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        overflow: hidden;
+    }
+    #stage {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 24px;
+        flex-wrap: wrap;
+        height: 100%;
+        padding: 20px;
+    }
+
+    /* Dezenter Feuerschein am Rand + aufsteigende Funken, fuer die festliche/energiegeladene
+       Atmosphaere aus dem Prompt. Rein dekorativ, blockiert keine Klicks. */
+    #firelight {
+        position: fixed; inset: 0; pointer-events: none; z-index: 0;
+        background:
+            radial-gradient(ellipse 60% 40% at 0% 100%, rgba(226,121,42,0.25), transparent 60%),
+            radial-gradient(ellipse 60% 40% at 100% 100%, rgba(226,121,42,0.22), transparent 60%);
+        animation: flicker 2.6s ease-in-out infinite;
+    }
+    @keyframes flicker {
+        0%, 100% { opacity: 0.85; }
+        45% { opacity: 1; }
+        55% { opacity: 0.7; }
+        80% { opacity: 0.95; }
+    }
+    .spark {
+        position: fixed; bottom: -10px; z-index: 0; pointer-events: none;
+        width: 4px; height: 4px; border-radius: 50%;
+        background: var(--ember);
+        box-shadow: 0 0 6px 2px rgba(255,157,77,0.6);
+        animation: rise linear infinite;
+    }
+    @keyframes rise {
+        0% { transform: translateY(0) translateX(0); opacity: 0; }
+        10% { opacity: 1; }
+        100% { transform: translateY(-100vh) translateX(var(--drift, 20px)); opacity: 0; }
+    }
+
+    /* --- Charakter-Viewport: feste 500x800-Referenzgroesse, skaliert fuer die Anzeige --- */
+    #char-viewport {
+        position: relative;
+        width: 300px;
+        height: 480px;
+        z-index: 1;
+    }
+    .layer {
+        position: absolute;
+        top: 0; left: 0;
+        width: 100%; height: 100%;
+    }
+    .layer img {
+        width: 100%; height: 100%;
+        object-fit: contain;
+        display: block;
+    }
+    /* Jeder Layer bekommt eine eigene, grob anatomisch platzierte Platzhalter-Position, statt
+       alle zentriert übereinanderzulegen - sonst überlappen sich die Beschriftungen unlesbar,
+       wenn mehrere Layer gleichzeitig fehlen (beim ersten Testlauf genau so aufgefallen). */
+    .placeholder-box {
+        position: absolute;
+        border: 2px dashed var(--border);
+        border-radius: 8px;
+        display: flex; align-items: center; justify-content: center;
+        color: var(--text-dim);
+        font-size: 11px;
+        text-align: center;
+        padding: 4px;
+        background: rgba(0,0,0,0.25);
+    }
+    #layer-basis .placeholder-box { inset: 2% 8%; border-color: var(--accent-dim); }
+    #layer-kopf .placeholder-box, #layer-maske .placeholder-box { top: 4%; left: 30%; width: 40%; height: 16%; }
+    #layer-fell .placeholder-box { top: 20%; left: 18%; width: 64%; height: 26%; }
+    #layer-glockengurt .placeholder-box { top: 44%; left: 22%; width: 56%; height: 10%; }
+    #layer-rute .placeholder-box { top: 38%; left: 66%; width: 30%; height: 38%; }
+
+    /* Gelenkpunkte: transform-origin grob am Hals/Schulter- bzw. Handgelenk-Bereich -
+       NAEHERUNGSWERTE anhand der Figur im Referenzbild, nach dem Einbau der echten PNGs in
+       GIMP nachjustieren (siehe Hinweis unten im Script). */
+    #layer-kopf, #layer-maske {
+        transform-origin: 50% 19%;
+        animation: head-nod 3.6s ease-in-out infinite;
+    }
+    #layer-fell {
+        transform-origin: 50% 28%;
+        animation: breathe 3.6s ease-in-out infinite;
+    }
+    #layer-glockengurt {
+        transform-origin: 50% 45%;
+        animation: breathe 3.6s ease-in-out infinite;
+        animation-delay: 0.08s;
+    }
+    #layer-rute {
+        transform-origin: 78% 52%;
+        animation: rute-shake 6s ease-in-out infinite;
+    }
+
+    @keyframes breathe {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(-1.3%); }
+    }
+    @keyframes head-nod {
+        0%, 100% { transform: translateY(0) rotate(0deg); }
+        50% { transform: translateY(-0.8%) rotate(0.6deg); }
+    }
+    @keyframes rute-shake {
+        0%, 90%, 100% { transform: rotate(0deg); }
+        91% { transform: rotate(-6deg); }
+        93% { transform: rotate(8deg); }
+        95% { transform: rotate(-4deg); }
+        97% { transform: rotate(2deg); }
+    }
+
+    /* --- Menü --- */
+    #menu {
+        z-index: 1;
+        background: var(--bg-panel);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 18px;
+        width: 220px;
+    }
+    #menu h1 { font-size: 16px; color: var(--accent); margin: 0 0 4px 0; }
+    #menu .hint { font-size: 12px; color: var(--text-dim); margin: 0 0 14px 0; }
+    .menu-group { margin-bottom: 14px; }
+    .menu-group h2 {
+        font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;
+        color: var(--text-dim); margin: 0 0 6px 0; font-weight: 600;
+    }
+    .menu-group .btn-row { display: flex; flex-direction: column; gap: 6px; }
+    .btn {
+        border: 1px solid var(--accent-dim);
+        background: transparent;
+        color: var(--accent);
+        border-radius: 6px;
+        padding: 7px 10px;
+        font-size: 13px;
+        cursor: pointer;
+        text-align: left;
+    }
+    .btn.active { background: var(--accent); color: #1a1208; border-color: var(--accent); font-weight: 600; }
+</style>
+</head>
+<body>
+
+<div id="firelight"></div>
+
+<div id="stage">
+    <div id="char-viewport">
+        <div class="layer" id="layer-basis"><img src="img/avatar/basis_koerper.png" alt=""></div>
+        <div class="layer" id="layer-kopf"><img src="img/avatar/kopf_basis.png" alt=""></div>
+        <div class="layer" id="layer-fell"><img src="img/avatar/fell_layer.png" alt=""></div>
+        <div class="layer" id="layer-glockengurt"><img src="img/avatar/glockengurt.png" alt=""></div>
+        <div class="layer" id="layer-maske"><img src="img/avatar/maerzen_loavn.png" alt=""></div>
+        <div class="layer" id="layer-rute"><img src="img/avatar/rute.png" alt=""></div>
+    </div>
+
+    <div id="menu">
+        <h1>Ausrüstung</h1>
+        <p class="hint">Platzhalter-Boxen zeigen fehlende Assets - Pfade siehe Quelltext (img/avatar/*.png).</p>
+
+        <div class="menu-group">
+            <h2>Maske wechseln</h2>
+            <div class="btn-row">
+                <button class="btn active" data-maske="">Keine (Kopf-Basis)</button>
+                <button class="btn" data-maske="maerzen_loavn.png">„Märzen-Loavn" (einfach)</button>
+                <button class="btn" data-maske="pracht_loavn.png">„Pracht-Maske" (meisterhaft)</button>
+            </div>
+        </div>
+
+        <div class="menu-group">
+            <h2>Fell</h2>
+            <div class="btn-row">
+                <button class="btn" id="toggle-fell">Fell an-/ausziehen</button>
+            </div>
+        </div>
+
+        <div class="menu-group">
+            <h2>Glockengurt</h2>
+            <div class="btn-row">
+                <button class="btn" id="toggle-glockengurt">Glocken anlegen/ablegen</button>
+            </div>
+        </div>
+
+        <div class="menu-group">
+            <h2>Rute</h2>
+            <div class="btn-row">
+                <button class="btn" id="toggle-rute">Rute in die Hand nehmen/weglegen</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+// Markiert einen Layer als "fehlendes Bild" (Platzhalter-Box statt kaputtem <img>), solange die
+// echte PNG-Datei noch nicht existiert. Sobald echte Dateien unter img/avatar/ liegen,
+// verschwinden die Platzhalter automatisch - kein Code-Change nötig.
+// KEIN {once:true} - die Maske tauscht ihre src zur Laufzeit aus (Maerzen-Loavn <-> Pracht-
+// Maske), die Platzhalter-Box muss die Beschriftung dann mit-aktualisieren statt auf dem
+// Namen der zuerst fehlgeschlagenen Datei stehen zu bleiben (beim ersten Testlauf genau so
+// aufgefallen).
+document.querySelectorAll('.layer img').forEach(img => {
+    img.addEventListener('error', () => {
+        const layer = img.parentElement;
+        const label = img.src.split('/').pop();
+        let box = layer.querySelector('.placeholder-box');
+        if (!box) {
+            box = document.createElement('div');
+            box.className = 'placeholder-box';
+            layer.appendChild(box);
+            layer.classList.add('missing');
+        }
+        box.textContent = label;
+        img.style.display = 'none';
+    });
+});
+
+function setLayerVisible(layerEl, visible) {
+    layerEl.style.display = visible ? '' : 'none';
+}
+
+// --- Maske wechseln ---
+const maskeImg = document.querySelector('#layer-maske img');
+const kopfLayer = document.getElementById('layer-kopf');
+document.querySelectorAll('[data-maske]').forEach(btn => {
+    btn.addEventListener('click', () => {
+        document.querySelectorAll('[data-maske]').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const file = btn.dataset.maske;
+        if (file === '') {
+            setLayerVisible(document.getElementById('layer-maske'), false);
+            setLayerVisible(kopfLayer, true);
+        } else {
+            maskeImg.src = 'img/avatar/' + file;
+            setLayerVisible(document.getElementById('layer-maske'), true);
+            setLayerVisible(kopfLayer, false); // Maske überdeckt den Kopf
+        }
+    });
+});
+// Startzustand: keine Maske -> Maske-Layer ausblenden
+setLayerVisible(document.getElementById('layer-maske'), false);
+
+// --- Fell / Glockengurt / Rute: einfache An/Aus-Umschalter ---
+function wireToggle(buttonId, layerId, startVisible) {
+    const btn = document.getElementById(buttonId);
+    const layer = document.getElementById(layerId);
+    let visible = startVisible;
+    setLayerVisible(layer, visible);
+    btn.classList.toggle('active', visible);
+    btn.addEventListener('click', () => {
+        visible = !visible;
+        setLayerVisible(layer, visible);
+        btn.classList.toggle('active', visible);
+    });
+}
+wireToggle('toggle-fell', 'layer-fell', false);
+wireToggle('toggle-glockengurt', 'layer-glockengurt', false);
+wireToggle('toggle-rute', 'layer-rute', false);
+
+// --- Aufsteigende Funken ---
+function spawnSpark() {
+    const spark = document.createElement('div');
+    spark.className = 'spark';
+    const fromLeft = Math.random() < 0.5;
+    spark.style.left = fromLeft ? (Math.random() * 10) + '%' : (90 + Math.random() * 10) + '%';
+    spark.style.setProperty('--drift', (Math.random() * 40 - 20) + 'px');
+    spark.style.animationDuration = (4 + Math.random() * 3) + 's';
+    document.body.appendChild(spark);
+    setTimeout(() => spark.remove(), 7000);
+}
+setInterval(spawnSpark, 500);
+</script>
+
+<!--
+  Integration ins echte Spiel (naechster Schritt, sobald echte PNGs vorliegen):
+  - Dateien exakt unter diesen Namen/Pfaden ablegen: www/img/avatar/basis_koerper.png,
+    kopf_basis.png, fell_layer.png, glockengurt.png, maerzen_loavn.png, pracht_loavn.png,
+    rute.png (alle 500x800px, transparent, deckungsgleich).
+  - "Glockengurt" entspricht dem bestehenden Katalog-Eintrag "Schellenriemen",
+    "Rute" dem Eintrag "Rutenkette" (siehe api/migrations/002_catalog_data.sql) - unter der
+    Annahme, dass das so passt.
+  - Im echten Spiel soll NICHT der Spieler per Knopfdruck frei wechseln können, sondern der
+    Ausrüstungsstand aus state() (club.equipment, assignedMemberId === membership.id) soll die
+    Layer automatisch steuern - also dieselbe Logik wie aktuell in www/js/app.js
+    (equipmentHasKind()), nur mit Bild-Layern statt den bisherigen SVG-Overlays.
+  - Für eine 2. Maskenqualitätsstufe (quality_level 2, "geschnitzt") fehlt noch ein eigenes Bild -
+    bisher sind nur "einfach" (Märzen-Loavn) und "meisterhaft" (Pracht-Maske) im Asset-Satz.
+-->
+</body>
+</html>
