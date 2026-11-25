@@ -1,0 +1,436 @@
+(() => {
+    let state = null;
+    let activeTab = 'verein';
+
+    const el = id => document.getElementById(id);
+
+    function showToast(message) {
+        const toast = el('toast');
+        toast.textContent = message;
+        toast.classList.add('visible');
+        setTimeout(() => toast.classList.remove('visible'), 2200);
+    }
+
+    function qualityName(level) {
+        return { 1: 'einfach', 2: 'geschnitzt', 3: 'meisterhaft' }[level] || ('Q' + level);
+    }
+
+    function roleName(role) {
+        return {
+            treiber: 'Treiber', kappler: 'Kappler', fackeltraeger: 'Fackelträger',
+            musikant: 'Musikant', vorsteher: 'Vorsteher',
+        }[role] || role;
+    }
+
+    function formatCountdown(epochSeconds) {
+        const diff = epochSeconds - Math.floor(Date.now() / 1000);
+        if (diff <= 0) return 'fertig';
+        const m = Math.floor(diff / 60);
+        const s = diff % 60;
+        return m > 0 ? `noch ${m}m ${s}s` : `noch ${s}s`;
+    }
+
+    function statusTag(status) {
+        const label = { available: 'verfügbar', injured: 'verletzt', training: 'im Training' }[status] || status;
+        return `<span class="status-tag ${status}">${label}</span>`;
+    }
+
+    async function refresh() {
+        try {
+            state = await Api.get('/state');
+        } catch (e) {
+            if (e instanceof ApiError && e.status === 401) {
+                showLogin();
+                return;
+            }
+            showToast(e.message || 'Fehler beim Laden');
+            return;
+        }
+        render();
+    }
+
+    function showLogin() {
+        el('login-screen').classList.remove('hidden');
+        el('onboarding-screen').classList.add('hidden');
+        el('main-screen').classList.add('hidden');
+    }
+
+    function render() {
+        if (!state) return;
+
+        if (state.role === null) {
+            el('login-screen').classList.add('hidden');
+            el('main-screen').classList.add('hidden');
+            el('onboarding-screen').classList.remove('hidden');
+            renderOnboarding();
+            return;
+        }
+
+        el('login-screen').classList.add('hidden');
+        el('onboarding-screen').classList.add('hidden');
+        el('main-screen').classList.remove('hidden');
+        el('main-screen').style.display = 'flex';
+
+        const club = state.club;
+        el('res-holz').textContent = club.holz;
+        el('res-fell').textContent = club.fell;
+        el('res-metall').textContent = club.metall;
+        el('res-pigment').textContent = club.pigment;
+        el('res-credits').textContent = club.credits;
+        el('res-reputation').textContent = club.reputation;
+
+        const badge = el('badge-verein');
+        if (state.role === 'obmann' && state.applications && state.applications.length > 0) {
+            badge.textContent = state.applications.length;
+            badge.classList.remove('hidden');
+        } else {
+            badge.classList.add('hidden');
+        }
+
+        renderVereinTab();
+        renderWerkstattTab();
+        renderVeranstaltungenTab();
+    }
+
+    function renderOnboarding() {
+        el('onboarding-username').textContent = state.player.username;
+        const list = el('club-list');
+        list.innerHTML = '';
+        (state.clubs || []).forEach(c => {
+            const row = document.createElement('div');
+            row.className = 'club-list-item';
+            row.innerHTML = `
+                <div>
+                    <div class="name">${escapeHtml(c.name)}</div>
+                    <div class="meta">Level ${c.level} · ${c.memberCount}/${c.memberCap} Mitglieder · Ansehen ${c.reputation}</div>
+                </div>
+                <button class="btn" data-apply="${c.id}">Bewerben</button>
+            `;
+            list.appendChild(row);
+        });
+        if ((state.clubs || []).length === 0) {
+            list.innerHTML = '<p class="hint">Noch kein Verein gegründet - sei der Erste.</p>';
+        }
+    }
+
+    function renderVereinTab() {
+        const club = state.club;
+        let html = `
+            <div class="panel">
+                <h2>${escapeHtml(club.name)}</h2>
+                <div class="row-sub">Level ${club.level} · Werkstatt Lv. ${club.workshopLevel} ·
+                    ${club.members.length}/${club.memberCap} Mitglieder</div>
+            </div>
+        `;
+
+        if (state.role === 'obmann' && state.applications && state.applications.length > 0) {
+            html += '<div class="panel"><h2>Offene Bewerbungen</h2>';
+            state.applications.forEach(a => {
+                const preview = a.previewEquipmentName
+                    ? `${escapeHtml(a.previewEquipmentName)} (${qualityName(a.previewQualityLevel)})`
+                    : 'keine Maske gezeigt';
+                html += `
+                    <div class="application-row">
+                        <div class="row-main">
+                            <span class="row-title">${escapeHtml(a.username)}</span>
+                            <span class="row-sub">möchte ${roleName(a.requestedRole)} werden · Maske: ${preview}</span>
+                        </div>
+                        <div class="btn-row">
+                            <button class="btn primary" data-decide="${a.id}" data-accept="1">Annehmen</button>
+                            <button class="btn danger" data-decide="${a.id}" data-accept="0">Ablehnen</button>
+                        </div>
+                    </div>
+                `;
+            });
+            html += '</div>';
+        }
+
+        html += '<div class="panel"><h2>Mitglieder</h2>';
+        if (club.members.length === 0) {
+            html += '<p class="hint">Noch keine Mitglieder.</p>';
+        }
+        club.members.forEach(m => {
+            html += `
+                <div class="member-row">
+                    <div class="row-main">
+                        <span class="row-title">${roleName(m.role)}</span>
+                        <span class="row-sub">Level ${m.level}</span>
+                    </div>
+                    ${statusTag(m.status)}
+                </div>
+            `;
+        });
+        html += '</div>';
+
+        el('tab-verein').innerHTML = html;
+    }
+
+    function renderWerkstattTab() {
+        const club = state.club;
+        const catalog = state.equipmentCatalog || [];
+        const byType = {};
+        catalog.forEach(e => {
+            byType[e.equipmentTypeId] = byType[e.equipmentTypeId] || { name: e.name, kind: e.kind, levels: [] };
+            byType[e.equipmentTypeId].levels.push(e);
+        });
+
+        let html = '';
+
+        if (state.role === 'obmann') {
+            html += '<div class="panel"><h2>Werkstatt - Ausrüstung herstellen</h2><div class="craft-grid">';
+            Object.entries(byType).forEach(([typeId, info]) => {
+                html += `<div class="craft-card"><div class="row-title">${escapeHtml(info.name)}</div>`;
+                info.levels.forEach(lvl => {
+                    const cost = [
+                        lvl.costHolz ? `${lvl.costHolz}🪵` : '',
+                        lvl.costFell ? `${lvl.costFell}🦫` : '',
+                        lvl.costMetall ? `${lvl.costMetall}⚒️` : '',
+                        lvl.costPigment ? `${lvl.costPigment}🎨` : '',
+                    ].filter(Boolean).join(' ');
+                    html += `
+                        <div class="quality-row">
+                            <span>${qualityName(lvl.qualityLevel)} <span class="row-sub">${cost}</span></span>
+                            <button class="btn" data-craft="${typeId}" data-quality="${lvl.qualityLevel}">+1</button>
+                        </div>
+                    `;
+                });
+                html += '</div>';
+            });
+            html += '</div></div>';
+
+            if (club.workshopQueue.length > 0) {
+                html += '<div class="panel"><h2>In Arbeit</h2>';
+                club.workshopQueue.forEach(w => {
+                    html += `
+                        <div class="queue-row">
+                            <div class="row-main">
+                                <span class="row-title">${w.quantity}x ${escapeHtml(w.equipmentName)} (${qualityName(w.qualityLevel)})</span>
+                            </div>
+                            <span class="row-sub">${formatCountdown(w.finishesAt)}</span>
+                        </div>
+                    `;
+                });
+                html += '</div>';
+            }
+        }
+
+        html += '<div class="panel"><h2>Ausrüstungsbestand</h2>';
+        if (club.equipment.length === 0) {
+            html += '<p class="hint">Noch keine Ausrüstung hergestellt.</p>';
+        }
+        club.equipment.forEach(eq => {
+            const typeInfo = byType[eq.equipmentTypeId];
+            const assignedMember = club.members.find(m => m.id === eq.assignedMemberId);
+            let assignControl = assignedMember ? `an ${roleName(assignedMember.role)} vergeben` : 'nicht vergeben';
+            if (state.role === 'obmann') {
+                let options = '<option value="">nicht vergeben</option>';
+                club.members.forEach(m => {
+                    const sel = m.id === eq.assignedMemberId ? 'selected' : '';
+                    options += `<option value="${m.id}" ${sel}>${roleName(m.role)} (Lv. ${m.level})</option>`;
+                });
+                assignControl = `<select data-assign-equipment="${eq.id}">${options}</select>`;
+            }
+            html += `
+                <div class="equipment-row">
+                    <div class="row-main">
+                        <span class="row-title">${escapeHtml(typeInfo ? typeInfo.name : '?')} (${qualityName(eq.qualityLevel)})</span>
+                        <span class="row-sub">Zustand ${eq.conditionPercent}%</span>
+                    </div>
+                    ${assignControl}
+                </div>
+            `;
+        });
+        html += '</div>';
+
+        if (state.role === 'obmann') {
+            html += '<div class="panel"><h2>Training</h2>';
+            club.members.forEach(m => {
+                const busy = m.status !== 'available';
+                const cost = (m.level + 1) * 50;
+                html += `
+                    <div class="member-row">
+                        <div class="row-main">
+                            <span class="row-title">${roleName(m.role)} - Level ${m.level}</span>
+                            <span class="row-sub">Training auf Lv. ${m.level + 1}: ${cost} Kasse</span>
+                        </div>
+                        <button class="btn" data-train="${m.id}" ${busy ? 'disabled' : ''}>Training starten</button>
+                    </div>
+                `;
+            });
+            html += '</div>';
+        }
+
+        el('tab-werkstatt').innerHTML = html;
+    }
+
+    function renderVeranstaltungenTab() {
+        const events = state.openEvents || [];
+        let html = '<div class="panel"><h2>Anstehende Veranstaltungen</h2>';
+        if (events.length === 0) {
+            html += '<p class="hint">Aktuell keine offenen Veranstaltungen.</p>';
+        }
+        events.forEach(ev => {
+            html += `
+                <div class="event-row">
+                    <div class="row-main">
+                        <span class="row-title">${escapeHtml(ev.name)}</span>
+                        <span class="row-sub">min. ${ev.minMembers} Mitglieder, Qualität ab ${qualityName(ev.minEquipmentQuality)} ·
+                            Belohnung: ${ev.rewardCredits} Kasse, ${ev.rewardReputation} Ansehen ·
+                            ${ev.maxWinners} Platz/Plätze</span>
+                    </div>
+                    ${state.role === 'obmann' ? `<button class="btn primary" data-apply-event="${ev.id}">Bewerben</button>` : ''}
+                </div>
+            `;
+        });
+        html += '</div>';
+        el('tab-veranstaltungen').innerHTML = html;
+    }
+
+    function escapeHtml(str) {
+        const div = document.createElement('div');
+        div.textContent = str;
+        return div.innerHTML;
+    }
+
+    function switchTab(tab) {
+        activeTab = tab;
+        document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+        document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+        el('tab-' + tab).classList.add('active');
+        document.querySelector(`.nav-btn[data-tab="${tab}"]`).classList.add('active');
+    }
+
+    // --- Events -------------------------------------------------------------
+
+    el('login-submit').addEventListener('click', async () => {
+        const username = el('login-username').value.trim();
+        if (!username) {
+            el('login-error').textContent = 'Bitte einen Namen eingeben.';
+            return;
+        }
+        try {
+            const res = await Api.post('/register', { deviceId: Api.getDeviceId(), username });
+            Api.setToken(res.token);
+            await refresh();
+        } catch (e) {
+            el('login-error').textContent = e.message || 'Registrierung fehlgeschlagen';
+        }
+    });
+
+    el('found-club-submit').addEventListener('click', async () => {
+        const name = el('found-club-name').value.trim();
+        if (!name) {
+            el('onboarding-error').textContent = 'Bitte einen Vereinsnamen eingeben.';
+            return;
+        }
+        try {
+            await Api.post('/club/found', { name });
+            el('found-club-name').value = '';
+            await refresh();
+        } catch (e) {
+            el('onboarding-error').textContent = e.message || 'Vereinsgründung fehlgeschlagen';
+        }
+    });
+
+    el('club-list').addEventListener('click', async (evt) => {
+        const btn = evt.target.closest('[data-apply]');
+        if (!btn) return;
+        try {
+            await Api.post('/club/apply', { clubId: parseInt(btn.dataset.apply, 10), requestedRole: 'treiber' });
+            showToast('Bewerbung geschickt');
+            await refresh();
+        } catch (e) {
+            showToast(e.message || 'Bewerbung fehlgeschlagen');
+        }
+    });
+
+    document.getElementById('bottom-nav').addEventListener('click', (evt) => {
+        const btn = evt.target.closest('.nav-btn');
+        if (btn) switchTab(btn.dataset.tab);
+    });
+
+    document.getElementById('tab-content').addEventListener('click', async (evt) => {
+        const decideBtn = evt.target.closest('[data-decide]');
+        if (decideBtn) {
+            try {
+                await Api.post('/club/applications/decide', {
+                    applicationId: parseInt(decideBtn.dataset.decide, 10),
+                    accept: decideBtn.dataset.accept === '1',
+                });
+                await refresh();
+            } catch (e) {
+                showToast(e.message || 'Fehler');
+            }
+            return;
+        }
+
+        const craftBtn = evt.target.closest('[data-craft]');
+        if (craftBtn) {
+            try {
+                await Api.post('/workshop/queue', {
+                    equipmentTypeId: parseInt(craftBtn.dataset.craft, 10),
+                    qualityLevel: parseInt(craftBtn.dataset.quality, 10),
+                    quantity: 1,
+                });
+                showToast('Werkstatt-Auftrag eingereiht');
+                await refresh();
+            } catch (e) {
+                showToast(e.message || 'Fehler');
+            }
+            return;
+        }
+
+        const trainBtn = evt.target.closest('[data-train]');
+        if (trainBtn) {
+            try {
+                await Api.post('/training/queue', { memberId: parseInt(trainBtn.dataset.train, 10) });
+                showToast('Training gestartet');
+                await refresh();
+            } catch (e) {
+                showToast(e.message || 'Fehler');
+            }
+            return;
+        }
+
+        const applyEventBtn = evt.target.closest('[data-apply-event]');
+        if (applyEventBtn) {
+            try {
+                await Api.post('/events/apply', { eventId: parseInt(applyEventBtn.dataset.applyEvent, 10) });
+                showToast('Bewerbung für Veranstaltung geschickt');
+                await refresh();
+            } catch (e) {
+                showToast(e.message || 'Fehler');
+            }
+        }
+    });
+
+    document.getElementById('tab-content').addEventListener('change', async (evt) => {
+        const select = evt.target.closest('[data-assign-equipment]');
+        if (select) {
+            const memberId = select.value ? parseInt(select.value, 10) : null;
+            try {
+                await Api.post('/equipment/assign', {
+                    equipmentId: parseInt(select.dataset.assignEquipment, 10),
+                    memberId,
+                });
+                await refresh();
+            } catch (e) {
+                showToast(e.message || 'Fehler');
+            }
+        }
+    });
+
+    // --- Start ----------------------------------------------------------------
+
+    if (Api.getToken()) {
+        refresh();
+    } else {
+        showLogin();
+    }
+
+    setInterval(() => {
+        if (Api.getToken() && state) {
+            refresh();
+        }
+    }, 25000);
+})();
