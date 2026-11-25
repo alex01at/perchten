@@ -1,0 +1,734 @@
+<?php
+
+declare(strict_types=1);
+
+final class GameEngine
+{
+    // Flache Grundproduktion, UNABHÄNGIG von Werkstatt-Level - gleiche Lektion wie bei
+    // Starforge/Vector Trek: ohne das könnte ein Verein softlocken, wenn die Startmaterialien
+    // nicht reichen und nichts von selbst nachwächst.
+    private const BASE_HOLZ_PER_HOUR = 20;
+    private const BASE_FELL_PER_HOUR = 10;
+    private const BASE_METALL_PER_HOUR = 8;
+    private const BASE_PIGMENT_PER_HOUR = 5;
+
+    // Platzhalter-Formel, noch nicht balanciert: wie viele performende Mitglieder ein Verein
+    // je Level tragen darf.
+    private const MEMBER_CAP_BASE = 2;
+    private const MEMBER_CAP_PER_LEVEL = 2;
+
+    private const TRAINING_SECONDS_PER_LEVEL = 1800;
+    private const TRAINING_CREDITS_PER_LEVEL = 50;
+
+    private static function gameSpeed(): float
+    {
+        static $config = null;
+        if ($config === null) {
+            $config = require __DIR__ . '/../config/config.php';
+        }
+
+        return (float) $config['app']['game_speed'];
+    }
+
+    private static function now(): DateTimeImmutable
+    {
+        return new DateTimeImmutable('now', new DateTimeZone('UTC'));
+    }
+
+    private static function toEpoch(?string $mysqlDatetime): ?int
+    {
+        if ($mysqlDatetime === null) {
+            return null;
+        }
+
+        return (new DateTimeImmutable($mysqlDatetime, new DateTimeZone('UTC')))->getTimestamp();
+    }
+
+    private static function memberCap(int $clubLevel): int
+    {
+        return self::MEMBER_CAP_BASE + $clubLevel * self::MEMBER_CAP_PER_LEVEL;
+    }
+
+    // --- Zugehörigkeit ---------------------------------------------------
+
+    private static function findClubAsObmann(PDO $pdo, int $playerId): array|false
+    {
+        $stmt = $pdo->prepare('SELECT * FROM clubs WHERE obmann_player_id = ?');
+        $stmt->execute([$playerId]);
+
+        return $stmt->fetch();
+    }
+
+    private static function findMembership(PDO $pdo, int $playerId): array|false
+    {
+        $stmt = $pdo->prepare('SELECT * FROM club_members WHERE player_id = ?');
+        $stmt->execute([$playerId]);
+
+        return $stmt->fetch();
+    }
+
+    /** Sperrt den eigenen Verein FOR UPDATE und lehnt ab, wenn der Spieler nicht Obmann ist. */
+    private static function lockOwnClub(PDO $pdo, int $playerId): array
+    {
+        $stmt = $pdo->prepare('SELECT * FROM clubs WHERE obmann_player_id = ? FOR UPDATE');
+        $stmt->execute([$playerId]);
+        $club = $stmt->fetch();
+
+        if ($club === false) {
+            Response::error('Kein eigener Verein', 403);
+        }
+
+        return $club;
+    }
+
+    // --- Ressourcen-Tick + fällige Warteschlangen -------------------------
+
+    /**
+     * Lazy-Vorlauf: Grundproduktion seit last_tick_at gutschreiben, dann fällige Werkstatt- und
+     * Trainingsaufträge abschließen. Wird vor JEDER Lese-/Schreibaktion auf einen Verein
+     * aufgerufen, damit state() nie veraltete Werte zeigt (gleiche Lektion wie bei Starforge).
+     */
+    private static function advanceClub(PDO $pdo, array $club): array
+    {
+        $elapsedSeconds = self::now()->getTimestamp() - self::toEpoch($club['last_tick_at']);
+        if ($elapsedSeconds > 0) {
+            $speed = self::gameSpeed();
+            $holz = (int) floor($elapsedSeconds * $speed * self::BASE_HOLZ_PER_HOUR / 3600);
+            $fell = (int) floor($elapsedSeconds * $speed * self::BASE_FELL_PER_HOUR / 3600);
+            $metall = (int) floor($elapsedSeconds * $speed * self::BASE_METALL_PER_HOUR / 3600);
+            $pigment = (int) floor($elapsedSeconds * $speed * self::BASE_PIGMENT_PER_HOUR / 3600);
+
+            $pdo->prepare(
+                'UPDATE clubs SET holz = holz + ?, fell = fell + ?, metall = metall + ?, pigment = pigment + ?,
+                 last_tick_at = UTC_TIMESTAMP() WHERE id = ?'
+            )->execute([$holz, $fell, $metall, $pigment, $club['id']]);
+        }
+
+        self::settleDueWorkshopOrders($pdo, (int) $club['id']);
+        self::settleDueTraining($pdo, (int) $club['id']);
+
+        $stmt = $pdo->prepare('SELECT * FROM clubs WHERE id = ?');
+        $stmt->execute([$club['id']]);
+
+        return $stmt->fetch();
+    }
+
+    private static function settleDueWorkshopOrders(PDO $pdo, int $clubId): void
+    {
+        $stmt = $pdo->prepare(
+            'SELECT * FROM workshop_queue WHERE club_id = ? AND finishes_at <= UTC_TIMESTAMP() ORDER BY finishes_at ASC'
+        );
+        $stmt->execute([$clubId]);
+
+        foreach ($stmt->fetchAll() as $order) {
+            for ($i = 0; $i < (int) $order['quantity']; $i++) {
+                $pdo->prepare(
+                    'INSERT INTO club_equipment (club_id, equipment_type_id, quality_level) VALUES (?, ?, ?)'
+                )->execute([$clubId, $order['equipment_type_id'], $order['quality_level']]);
+            }
+            $pdo->prepare('DELETE FROM workshop_queue WHERE id = ?')->execute([$order['id']]);
+        }
+    }
+
+    private static function settleDueTraining(PDO $pdo, int $clubId): void
+    {
+        $stmt = $pdo->prepare(
+            'SELECT * FROM training_queue WHERE club_id = ? AND finishes_at <= UTC_TIMESTAMP()'
+        );
+        $stmt->execute([$clubId]);
+
+        foreach ($stmt->fetchAll() as $job) {
+            $pdo->prepare("UPDATE club_members SET level = ?, status = 'available' WHERE id = ?")
+                ->execute([$job['target_level'], $job['member_id']]);
+            $pdo->prepare('DELETE FROM training_queue WHERE id = ?')->execute([$job['id']]);
+        }
+    }
+
+    // --- Vereinsgründung / Mitgliedschaft ---------------------------------
+
+    public static function foundClub(PDO $pdo, int $playerId, string $name): array
+    {
+        $name = trim($name);
+        if ($name === '' || strlen($name) > 60) {
+            Response::error('Ungültiger Vereinsname', 422);
+        }
+
+        if (self::findClubAsObmann($pdo, $playerId) !== false) {
+            Response::error('Du führst bereits einen Verein', 409);
+        }
+        if (self::findMembership($pdo, $playerId) !== false) {
+            Response::error('Du bist bereits Mitglied in einem Verein - erst austreten', 409);
+        }
+
+        try {
+            $pdo->prepare('INSERT INTO clubs (name, obmann_player_id) VALUES (?, ?)')
+                ->execute([$name, $playerId]);
+        } catch (PDOException $e) {
+            if ((int) $e->getCode() === 23000 || str_contains($e->getMessage(), '1062')) {
+                Response::error('Vereinsname bereits vergeben', 409);
+            }
+            throw $e;
+        }
+
+        return ['clubId' => (int) $pdo->lastInsertId()];
+    }
+
+    public static function applyToClub(
+        PDO $pdo,
+        int $playerId,
+        int $clubId,
+        string $requestedRole,
+        ?int $previewEquipmentTypeId,
+        ?int $previewQualityLevel
+    ): array {
+        if (self::findClubAsObmann($pdo, $playerId) !== false) {
+            Response::error('Als Obmann kannst du dich keinem Verein anschließen', 409);
+        }
+        if (self::findMembership($pdo, $playerId) !== false) {
+            Response::error('Du bist bereits Mitglied in einem Verein', 409);
+        }
+
+        $clubStmt = $pdo->prepare('SELECT 1 FROM clubs WHERE id = ?');
+        $clubStmt->execute([$clubId]);
+        if ($clubStmt->fetch() === false) {
+            Response::error('Verein existiert nicht', 404);
+        }
+
+        $pending = $pdo->prepare("SELECT 1 FROM applications WHERE player_id = ? AND status = 'pending'");
+        $pending->execute([$playerId]);
+        if ($pending->fetch() !== false) {
+            Response::error('Du hast bereits eine offene Bewerbung', 409);
+        }
+
+        $pdo->prepare(
+            'INSERT INTO applications (player_id, club_id, requested_role, preview_equipment_type_id, preview_quality_level)
+             VALUES (?, ?, ?, ?, ?)'
+        )->execute([$playerId, $clubId, $requestedRole, $previewEquipmentTypeId, $previewQualityLevel]);
+
+        return ['applicationId' => (int) $pdo->lastInsertId()];
+    }
+
+    /** Der Obmann sieht offene Bewerbungen für den eigenen Verein, inkl. Masken-Vorschau. */
+    public static function listApplications(PDO $pdo, int $obmannPlayerId): array
+    {
+        $club = self::findClubAsObmann($pdo, $obmannPlayerId);
+        if ($club === false) {
+            Response::error('Kein eigener Verein', 403);
+        }
+
+        $stmt = $pdo->prepare(
+            "SELECT a.id, a.requested_role, a.preview_quality_level, a.created_at,
+                    p.username, et.name AS preview_equipment_name
+             FROM applications a
+             JOIN players p ON p.id = a.player_id
+             LEFT JOIN equipment_types et ON et.id = a.preview_equipment_type_id
+             WHERE a.club_id = ? AND a.status = 'pending'
+             ORDER BY a.created_at ASC"
+        );
+        $stmt->execute([$club['id']]);
+
+        return ['applications' => array_map(fn ($a) => [
+            'id' => (int) $a['id'],
+            'username' => $a['username'],
+            'requestedRole' => $a['requested_role'],
+            'previewEquipmentName' => $a['preview_equipment_name'],
+            'previewQualityLevel' => $a['preview_quality_level'] !== null ? (int) $a['preview_quality_level'] : null,
+            'createdAt' => self::toEpoch($a['created_at']),
+        ], $stmt->fetchAll())];
+    }
+
+    public static function decideApplication(PDO $pdo, int $obmannPlayerId, int $applicationId, bool $accept): array
+    {
+        $pdo->beginTransaction();
+
+        try {
+            $club = self::lockOwnClub($pdo, $obmannPlayerId);
+
+            $appStmt = $pdo->prepare("SELECT * FROM applications WHERE id = ? AND club_id = ? AND status = 'pending' FOR UPDATE");
+            $appStmt->execute([$applicationId, $club['id']]);
+            $application = $appStmt->fetch();
+            if ($application === false) {
+                $pdo->rollBack();
+                Response::error('Bewerbung existiert nicht oder ist bereits entschieden', 404);
+            }
+
+            if ($accept) {
+                $countStmt = $pdo->prepare('SELECT COUNT(*) FROM club_members WHERE club_id = ?');
+                $countStmt->execute([$club['id']]);
+                if ((int) $countStmt->fetchColumn() >= self::memberCap((int) $club['level'])) {
+                    $pdo->rollBack();
+                    Response::error('Verein hat keine freien Mitgliedsplätze mehr', 409);
+                }
+
+                // Zwischen Bewerbung und Entscheidung könnte der Bewerber anderswo aufgenommen
+                // worden sein - nochmal prüfen statt blind einzutragen.
+                if (self::findMembership($pdo, (int) $application['player_id']) !== false) {
+                    $pdo->prepare("UPDATE applications SET status = 'rejected', decided_at = UTC_TIMESTAMP() WHERE id = ?")
+                        ->execute([$applicationId]);
+                    $pdo->commit();
+                    Response::error('Bewerber ist inzwischen bereits in einem anderen Verein', 409);
+                }
+
+                $pdo->prepare(
+                    'INSERT INTO club_members (club_id, player_id, role) VALUES (?, ?, ?)'
+                )->execute([$club['id'], $application['player_id'], $application['requested_role']]);
+            }
+
+            $pdo->prepare(
+                "UPDATE applications SET status = ?, decided_at = UTC_TIMESTAMP() WHERE id = ?"
+            )->execute([$accept ? 'accepted' : 'rejected', $applicationId]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['status' => $accept ? 'accepted' : 'rejected'];
+    }
+
+    // --- Werkstatt ---------------------------------------------------------
+
+    public static function queueWorkshopItem(PDO $pdo, int $obmannPlayerId, int $equipmentTypeId, int $qualityLevel, int $quantity): array
+    {
+        if ($quantity < 1 || $quantity > 20) {
+            Response::error('Ungültige Stückzahl', 422);
+        }
+
+        $pdo->beginTransaction();
+
+        try {
+            $club = self::lockOwnClub($pdo, $obmannPlayerId);
+            $club = self::advanceClub($pdo, $club);
+
+            $levelStmt = $pdo->prepare('SELECT * FROM equipment_levels WHERE equipment_type_id = ? AND quality_level = ?');
+            $levelStmt->execute([$equipmentTypeId, $qualityLevel]);
+            $level = $levelStmt->fetch();
+            if ($level === false) {
+                $pdo->rollBack();
+                Response::error('Unbekannte Ausrüstung/Qualitätsstufe', 404);
+            }
+
+            $costHolz = (int) $level['cost_holz'] * $quantity;
+            $costFell = (int) $level['cost_fell'] * $quantity;
+            $costMetall = (int) $level['cost_metall'] * $quantity;
+            $costPigment = (int) $level['cost_pigment'] * $quantity;
+
+            if ($club['holz'] < $costHolz || $club['fell'] < $costFell || $club['metall'] < $costMetall || $club['pigment'] < $costPigment) {
+                $pdo->rollBack();
+                Response::error('Nicht genug Material', 422);
+            }
+
+            $pdo->prepare(
+                'UPDATE clubs SET holz = holz - ?, fell = fell - ?, metall = metall - ?, pigment = pigment - ? WHERE id = ?'
+            )->execute([$costHolz, $costFell, $costMetall, $costPigment, $club['id']]);
+
+            // Virtuelle Zeitverkettung: der neue Auftrag startet erst, wenn der bisher letzte
+            // fertig ist - nicht "jetzt" - sonst würde ein lange abwesender Spieler nur einen
+            // fertigen Auftrag vorfinden statt der ganzen geplanten Kette (gleiche Lektion wie
+            // bei Starforges Werft-Warteschlange).
+            $lastStmt = $pdo->prepare('SELECT MAX(finishes_at) FROM workshop_queue WHERE club_id = ?');
+            $lastStmt->execute([$club['id']]);
+            $lastFinish = $lastStmt->fetchColumn();
+
+            $start = $lastFinish !== null && $lastFinish > self::now()->format('Y-m-d H:i:s')
+                ? new DateTimeImmutable($lastFinish, new DateTimeZone('UTC'))
+                : self::now();
+
+            $durationSeconds = (int) ($level['craft_seconds'] * $quantity / self::gameSpeed());
+            $finish = $start->modify("+{$durationSeconds} seconds");
+
+            $pdo->prepare(
+                'INSERT INTO workshop_queue (club_id, equipment_type_id, quality_level, quantity, started_at, finishes_at)
+                 VALUES (?, ?, ?, ?, ?, ?)'
+            )->execute([
+                $club['id'], $equipmentTypeId, $qualityLevel, $quantity,
+                $start->format('Y-m-d H:i:s'), $finish->format('Y-m-d H:i:s'),
+            ]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['queueId' => (int) $pdo->lastInsertId()];
+    }
+
+    public static function assignEquipment(PDO $pdo, int $obmannPlayerId, int $equipmentId, ?int $memberId): array
+    {
+        $pdo->beginTransaction();
+
+        try {
+            $club = self::lockOwnClub($pdo, $obmannPlayerId);
+
+            $itemStmt = $pdo->prepare('SELECT * FROM club_equipment WHERE id = ? AND club_id = ? FOR UPDATE');
+            $itemStmt->execute([$equipmentId, $club['id']]);
+            if ($itemStmt->fetch() === false) {
+                $pdo->rollBack();
+                Response::error('Ausrüstung gehört nicht zu diesem Verein', 403);
+            }
+
+            if ($memberId !== null) {
+                $memberStmt = $pdo->prepare('SELECT 1 FROM club_members WHERE id = ? AND club_id = ?');
+                $memberStmt->execute([$memberId, $club['id']]);
+                if ($memberStmt->fetch() === false) {
+                    $pdo->rollBack();
+                    Response::error('Mitglied gehört nicht zu diesem Verein', 403);
+                }
+            }
+
+            $pdo->prepare('UPDATE club_equipment SET assigned_member_id = ? WHERE id = ?')
+                ->execute([$memberId, $equipmentId]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['status' => 'ok'];
+    }
+
+    // --- Training ------------------------------------------------------------
+
+    public static function queueTraining(PDO $pdo, int $obmannPlayerId, int $memberId): array
+    {
+        $pdo->beginTransaction();
+
+        try {
+            $club = self::lockOwnClub($pdo, $obmannPlayerId);
+
+            $memberStmt = $pdo->prepare("SELECT * FROM club_members WHERE id = ? AND club_id = ? FOR UPDATE");
+            $memberStmt->execute([$memberId, $club['id']]);
+            $member = $memberStmt->fetch();
+            if ($member === false) {
+                $pdo->rollBack();
+                Response::error('Mitglied gehört nicht zu diesem Verein', 403);
+            }
+            if ($member['status'] !== 'available') {
+                $pdo->rollBack();
+                Response::error('Mitglied ist bereits im Training oder verletzt', 409);
+            }
+
+            $targetLevel = (int) $member['level'] + 1;
+            $cost = $targetLevel * self::TRAINING_CREDITS_PER_LEVEL;
+
+            $club = self::advanceClub($pdo, $club);
+            if ($club['credits'] < $cost) {
+                $pdo->rollBack();
+                Response::error('Nicht genug Kasse für Training', 422);
+            }
+
+            $pdo->prepare('UPDATE clubs SET credits = credits - ? WHERE id = ?')->execute([$cost, $club['id']]);
+            $pdo->prepare("UPDATE club_members SET status = 'training' WHERE id = ?")->execute([$memberId]);
+
+            $durationSeconds = (int) (self::TRAINING_SECONDS_PER_LEVEL / self::gameSpeed());
+            $start = self::now();
+            $finish = $start->modify("+{$durationSeconds} seconds");
+
+            $pdo->prepare(
+                'INSERT INTO training_queue (club_id, member_id, target_level, started_at, finishes_at) VALUES (?, ?, ?, ?, ?)'
+            )->execute([$club['id'], $memberId, $targetLevel, $start->format('Y-m-d H:i:s'), $finish->format('Y-m-d H:i:s')]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['queueId' => (int) $pdo->lastInsertId()];
+    }
+
+    // --- Veranstaltungen / Buchungen ------------------------------------------
+
+    /**
+     * Läuft am Anfang JEDER Anfrage: löst alle Events auf, deren Bewerbungsfrist abgelaufen ist.
+     * Über GET_LOCK serialisiert, damit nicht zwei parallele Anfragen dieselbe Auslosung doppelt
+     * durchführen (gleiches Muster wie Starforges globale Flotten-Auflösung).
+     */
+    public static function resolveDueEvents(PDO $pdo): void
+    {
+        $pdo->query("SELECT GET_LOCK('perchten_event_resolution', 5)")->fetchColumn();
+
+        try {
+            $stmt = $pdo->query(
+                "SELECT id, max_winners, reward_credits, reward_reputation FROM events
+                 WHERE resolved = 0 AND application_deadline <= UTC_TIMESTAMP()"
+            );
+
+            foreach ($stmt->fetchAll() as $event) {
+                $pdo->beginTransaction();
+                try {
+                    $appsStmt = $pdo->prepare('SELECT club_id FROM event_applications WHERE event_id = ?');
+                    $appsStmt->execute([$event['id']]);
+                    $clubIds = $appsStmt->fetchAll(PDO::FETCH_COLUMN);
+
+                    shuffle($clubIds);
+                    $winners = array_slice($clubIds, 0, (int) $event['max_winners']);
+
+                    foreach ($clubIds as $clubId) {
+                        $won = in_array($clubId, $winners, true);
+                        $pdo->prepare(
+                            'INSERT INTO event_results (event_id, club_id, outcome, reward_credits_awarded, reward_reputation_awarded)
+                             VALUES (?, ?, ?, ?, ?)'
+                        )->execute([
+                            $event['id'], $clubId, $won ? 'won' : 'lost',
+                            $won ? $event['reward_credits'] : 0,
+                            $won ? $event['reward_reputation'] : 0,
+                        ]);
+
+                        if ($won) {
+                            $pdo->prepare('UPDATE clubs SET credits = credits + ?, reputation = reputation + ? WHERE id = ?')
+                                ->execute([$event['reward_credits'], $event['reward_reputation'], $clubId]);
+                        }
+                    }
+
+                    $pdo->prepare('UPDATE events SET resolved = 1 WHERE id = ?')->execute([$event['id']]);
+                    $pdo->commit();
+                } catch (Throwable $e) {
+                    if ($pdo->inTransaction()) {
+                        $pdo->rollBack();
+                    }
+                    throw $e;
+                }
+            }
+        } finally {
+            $pdo->query("SELECT RELEASE_LOCK('perchten_event_resolution')")->fetchColumn();
+        }
+    }
+
+    public static function listOpenEvents(PDO $pdo): array
+    {
+        $stmt = $pdo->query(
+            "SELECT * FROM events WHERE resolved = 0 AND application_deadline > UTC_TIMESTAMP() ORDER BY slot_at ASC"
+        );
+
+        return ['events' => array_map(fn ($e) => [
+            'id' => (int) $e['id'],
+            'name' => $e['name'],
+            'tier' => (int) $e['tier'],
+            'slotAt' => self::toEpoch($e['slot_at']),
+            'applicationDeadline' => self::toEpoch($e['application_deadline']),
+            'minMembers' => (int) $e['min_members'],
+            'minEquipmentQuality' => (int) $e['min_equipment_quality'],
+            'maxWinners' => (int) $e['max_winners'],
+            'rewardCredits' => (int) $e['reward_credits'],
+            'rewardReputation' => (int) $e['reward_reputation'],
+        ], $stmt->fetchAll())];
+    }
+
+    public static function applyToEvent(PDO $pdo, int $obmannPlayerId, int $eventId): array
+    {
+        $pdo->beginTransaction();
+
+        try {
+            $club = self::lockOwnClub($pdo, $obmannPlayerId);
+
+            $eventStmt = $pdo->prepare("SELECT * FROM events WHERE id = ? AND resolved = 0 FOR UPDATE");
+            $eventStmt->execute([$eventId]);
+            $event = $eventStmt->fetch();
+            if ($event === false) {
+                $pdo->rollBack();
+                Response::error('Veranstaltung existiert nicht oder ist bereits entschieden', 404);
+            }
+            if ($event['application_deadline'] <= self::now()->format('Y-m-d H:i:s')) {
+                $pdo->rollBack();
+                Response::error('Bewerbungsfrist ist abgelaufen', 409);
+            }
+
+            // Platzhalter-Eignungsprüfung: genug verfügbare Mitglieder + mindestens ein
+            // Ausrüstungsstück der geforderten Qualität im Verein vorhanden. Noch nicht
+            // balanciert/verfeinert (z.B. Rollen-Mix), siehe Konzept-Offene-Punkte.
+            $membersStmt = $pdo->prepare("SELECT COUNT(*) FROM club_members WHERE club_id = ? AND status = 'available'");
+            $membersStmt->execute([$club['id']]);
+            if ((int) $membersStmt->fetchColumn() < (int) $event['min_members']) {
+                $pdo->rollBack();
+                Response::error('Nicht genug verfügbare Mitglieder', 422);
+            }
+
+            $qualityStmt = $pdo->prepare('SELECT MAX(quality_level) FROM club_equipment WHERE club_id = ?');
+            $qualityStmt->execute([$club['id']]);
+            $bestQuality = (int) ($qualityStmt->fetchColumn() ?? 0);
+            if ($bestQuality < (int) $event['min_equipment_quality']) {
+                $pdo->rollBack();
+                Response::error('Ausrüstung nicht hochwertig genug', 422);
+            }
+
+            try {
+                $pdo->prepare('INSERT INTO event_applications (event_id, club_id) VALUES (?, ?)')
+                    ->execute([$eventId, $club['id']]);
+            } catch (PDOException $e) {
+                if ((int) $e->getCode() === 23000 || str_contains($e->getMessage(), '1062')) {
+                    $pdo->rollBack();
+                    Response::error('Verein hat sich bereits für diese Veranstaltung beworben', 409);
+                }
+                throw $e;
+            }
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['status' => 'ok'];
+    }
+
+    public static function equipmentCatalog(PDO $pdo): array
+    {
+        $stmt = $pdo->query(
+            'SELECT el.*, et.name AS equipment_name, et.type AS equipment_kind
+             FROM equipment_levels el JOIN equipment_types et ON et.id = el.equipment_type_id
+             ORDER BY et.id ASC, el.quality_level ASC'
+        );
+
+        return ['equipmentCatalog' => array_map(fn ($e) => [
+            'equipmentTypeId' => (int) $e['equipment_type_id'],
+            'name' => $e['equipment_name'],
+            'kind' => $e['equipment_kind'],
+            'qualityLevel' => (int) $e['quality_level'],
+            'costHolz' => (int) $e['cost_holz'],
+            'costFell' => (int) $e['cost_fell'],
+            'costMetall' => (int) $e['cost_metall'],
+            'costPigment' => (int) $e['cost_pigment'],
+            'craftSeconds' => (int) $e['craft_seconds'],
+            'performanceValue' => (int) $e['performance_value'],
+        ], $stmt->fetchAll())];
+    }
+
+    /** Öffentliche Vereinsliste, für einen Spieler ohne eigenen Verein, zum Bewerben. */
+    public static function listClubs(PDO $pdo): array
+    {
+        $stmt = $pdo->query(
+            'SELECT c.id, c.name, c.level, c.reputation, COUNT(cm.id) AS member_count
+             FROM clubs c LEFT JOIN club_members cm ON cm.club_id = c.id
+             GROUP BY c.id ORDER BY c.reputation DESC'
+        );
+
+        return ['clubs' => array_map(fn ($c) => [
+            'id' => (int) $c['id'],
+            'name' => $c['name'],
+            'level' => (int) $c['level'],
+            'reputation' => (int) $c['reputation'],
+            'memberCount' => (int) $c['member_count'],
+            'memberCap' => self::memberCap((int) $c['level']),
+        ], $stmt->fetchAll())];
+    }
+
+    // --- Gesamtstatus für das Frontend ----------------------------------------
+
+    public static function state(PDO $pdo, array $player): array
+    {
+        self::resolveDueEvents($pdo);
+
+        $playerId = (int) $player['id'];
+        $result = [
+            'player' => ['id' => $playerId, 'username' => $player['username']],
+            'openEvents' => self::listOpenEvents($pdo)['events'],
+            'equipmentCatalog' => self::equipmentCatalog($pdo)['equipmentCatalog'],
+        ];
+
+        $club = self::findClubAsObmann($pdo, $playerId);
+        if ($club !== false) {
+            $club = self::advanceClub($pdo, $club);
+            $result['role'] = 'obmann';
+            $result['club'] = self::clubView($pdo, $club);
+            $result['applications'] = self::listApplications($pdo, $playerId)['applications'];
+
+            return $result;
+        }
+
+        $membership = self::findMembership($pdo, $playerId);
+        if ($membership !== false) {
+            $clubStmt = $pdo->prepare('SELECT * FROM clubs WHERE id = ?');
+            $clubStmt->execute([$membership['club_id']]);
+            $club = self::advanceClub($pdo, $clubStmt->fetch());
+
+            $result['role'] = 'mitglied';
+            $result['membership'] = [
+                'id' => (int) $membership['id'],
+                'role' => $membership['role'],
+                'level' => (int) $membership['level'],
+                'status' => $membership['status'],
+            ];
+            $result['club'] = self::clubView($pdo, $club);
+
+            return $result;
+        }
+
+        $result['role'] = null;
+        $result['clubs'] = self::listClubs($pdo)['clubs'];
+
+        return $result;
+    }
+
+    private static function clubView(PDO $pdo, array $club): array
+    {
+        $membersStmt = $pdo->prepare('SELECT * FROM club_members WHERE club_id = ? ORDER BY joined_at ASC');
+        $membersStmt->execute([$club['id']]);
+
+        $equipmentStmt = $pdo->prepare('SELECT * FROM club_equipment WHERE club_id = ? ORDER BY created_at ASC');
+        $equipmentStmt->execute([$club['id']]);
+
+        $workshopStmt = $pdo->prepare(
+            'SELECT wq.*, et.name AS equipment_name FROM workshop_queue wq
+             JOIN equipment_types et ON et.id = wq.equipment_type_id
+             WHERE wq.club_id = ? ORDER BY wq.finishes_at ASC'
+        );
+        $workshopStmt->execute([$club['id']]);
+
+        $trainingStmt = $pdo->prepare('SELECT * FROM training_queue WHERE club_id = ? ORDER BY finishes_at ASC');
+        $trainingStmt->execute([$club['id']]);
+
+        return [
+            'id' => (int) $club['id'],
+            'name' => $club['name'],
+            'level' => (int) $club['level'],
+            'memberCap' => self::memberCap((int) $club['level']),
+            'workshopLevel' => (int) $club['workshop_level'],
+            'reputation' => (int) $club['reputation'],
+            'credits' => (int) $club['credits'],
+            'holz' => (int) $club['holz'],
+            'fell' => (int) $club['fell'],
+            'metall' => (int) $club['metall'],
+            'pigment' => (int) $club['pigment'],
+            'members' => array_map(fn ($m) => [
+                'id' => (int) $m['id'],
+                'role' => $m['role'],
+                'level' => (int) $m['level'],
+                'status' => $m['status'],
+            ], $membersStmt->fetchAll()),
+            'equipment' => array_map(fn ($e) => [
+                'id' => (int) $e['id'],
+                'equipmentTypeId' => (int) $e['equipment_type_id'],
+                'qualityLevel' => (int) $e['quality_level'],
+                'conditionPercent' => (int) $e['condition_percent'],
+                'assignedMemberId' => $e['assigned_member_id'] !== null ? (int) $e['assigned_member_id'] : null,
+            ], $equipmentStmt->fetchAll()),
+            'workshopQueue' => array_map(fn ($w) => [
+                'id' => (int) $w['id'],
+                'equipmentName' => $w['equipment_name'],
+                'qualityLevel' => (int) $w['quality_level'],
+                'quantity' => (int) $w['quantity'],
+                'finishesAt' => self::toEpoch($w['finishes_at']),
+            ], $workshopStmt->fetchAll()),
+            'trainingQueue' => array_map(fn ($t) => [
+                'id' => (int) $t['id'],
+                'memberId' => (int) $t['member_id'],
+                'targetLevel' => (int) $t['target_level'],
+                'finishesAt' => self::toEpoch($t['finishes_at']),
+            ], $trainingStmt->fetchAll()),
+        ];
+    }
+}

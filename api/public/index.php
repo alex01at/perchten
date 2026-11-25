@@ -1,0 +1,91 @@
+<?php
+
+declare(strict_types=1);
+
+// CORS MUSS als Allererstes passieren, noch vor Auth/Routing - sonst bekommen Fehlerantworten
+// (401/404/422) keine CORS-Header und der Browser zeigt nur einen nichtssagenden
+// "Network Error" statt der echten Fehlermeldung.
+header('Access-Control-Allow-Origin: *');
+header('Access-Control-Allow-Headers: Authorization, Content-Type');
+header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
+
+require __DIR__ . '/../src/Database.php';
+require __DIR__ . '/../src/Response.php';
+require __DIR__ . '/../src/Router.php';
+require __DIR__ . '/../src/Auth.php';
+require __DIR__ . '/../src/GameEngine.php';
+
+$pdo = Database::connection();
+$router = new Router();
+
+$requirePlayer = fn (): array => Auth::requirePlayer($pdo);
+
+$router->post('/api/register', function (array $body) use ($pdo) {
+    $deviceId = (string) ($body['deviceId'] ?? '');
+    $username = (string) ($body['username'] ?? '');
+    Response::json(Auth::register($pdo, $deviceId, $username));
+});
+
+$router->get('/api/state', function () use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    Response::json(GameEngine::state($pdo, $player));
+});
+
+$router->post('/api/club/found', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $name = (string) ($body['name'] ?? '');
+    Response::json(GameEngine::foundClub($pdo, (int) $player['id'], $name));
+});
+
+$router->post('/api/club/apply', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $clubId = (int) ($body['clubId'] ?? 0);
+    $requestedRole = (string) ($body['requestedRole'] ?? '');
+    $previewEquipmentTypeId = isset($body['previewEquipmentTypeId']) ? (int) $body['previewEquipmentTypeId'] : null;
+    $previewQualityLevel = isset($body['previewQualityLevel']) ? (int) $body['previewQualityLevel'] : null;
+    Response::json(GameEngine::applyToClub(
+        $pdo, (int) $player['id'], $clubId, $requestedRole, $previewEquipmentTypeId, $previewQualityLevel
+    ));
+});
+
+$router->post('/api/club/applications/decide', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $applicationId = (int) ($body['applicationId'] ?? 0);
+    $accept = (bool) ($body['accept'] ?? false);
+    Response::json(GameEngine::decideApplication($pdo, (int) $player['id'], $applicationId, $accept));
+});
+
+$router->post('/api/workshop/queue', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $equipmentTypeId = (int) ($body['equipmentTypeId'] ?? 0);
+    $qualityLevel = (int) ($body['qualityLevel'] ?? 0);
+    $quantity = (int) ($body['quantity'] ?? 1);
+    Response::json(GameEngine::queueWorkshopItem($pdo, (int) $player['id'], $equipmentTypeId, $qualityLevel, $quantity));
+});
+
+$router->post('/api/equipment/assign', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $equipmentId = (int) ($body['equipmentId'] ?? 0);
+    $memberId = isset($body['memberId']) ? (int) $body['memberId'] : null;
+    Response::json(GameEngine::assignEquipment($pdo, (int) $player['id'], $equipmentId, $memberId));
+});
+
+$router->post('/api/training/queue', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $memberId = (int) ($body['memberId'] ?? 0);
+    Response::json(GameEngine::queueTraining($pdo, (int) $player['id'], $memberId));
+});
+
+$router->post('/api/events/apply', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $eventId = (int) ($body['eventId'] ?? 0);
+    Response::json(GameEngine::applyToEvent($pdo, (int) $player['id'], $eventId));
+});
+
+$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+$router->dispatch($_SERVER['REQUEST_METHOD'], $path);
