@@ -65,6 +65,18 @@ function check(bool $condition, string $message): void
     }
 }
 
+// Gibt einem Spieler direkt per DB eine einfache Maske+Fell - für Tests, die NICHT die
+// Sammel-/Bastel-Schleife selbst prüfen, sondern nur schnell einen spielbereiten Spieler
+// brauchen (die Schleife selbst hat ihren eigenen Test, siehe Test 2).
+function giveStarterGear(PDO $pdo, string $deviceId): void
+{
+    $playerIdStmt = $pdo->prepare('SELECT id FROM players WHERE device_id = ?');
+    $playerIdStmt->execute([$deviceId]);
+    $playerId = (int) $playerIdStmt->fetchColumn();
+    $pdo->prepare('INSERT INTO player_equipment (player_id, equipment_type_id, quality_level) VALUES (?, 1, 1), (?, 2, 1)')
+        ->execute([$playerId, $playerId]);
+}
+
 // --- Test 1: Registrierung + doppelte device_id abgelehnt ---
 
 echo "Test 1: Registrierung / Account-Übernahme-Schutz\n";
@@ -73,9 +85,32 @@ check($alex['token'] !== null, 'Registrierung liefert Token');
 $dupe = apiCall('POST', '/api/register', ['deviceId' => $alex['deviceId'], 'username' => 'zweitname']);
 check($dupe['status'] === 409, 'Erneute Registrierung derselben device_id abgelehnt (409)');
 
-// --- Test 2: Vereinsgründung ---
+// --- Test 2: Eigene Sammel-/Bastel-Schleife (Gate vor dem Vereinsleben) ---
 
-echo "Test 2: Vereinsgründung\n";
+echo "Test 2: Sammel-/Bastel-Schleife - Vereinsgründung erst mit eigener Maske+Fell möglich\n";
+$blockedFound = apiCall('POST', '/api/club/found', ['name' => 'Zu früh'], $alex['token']);
+check($blockedFound['status'] === 403, 'Vereinsgründung ohne Maske+Fell abgelehnt (403)');
+
+$gatherHolz = apiCall('POST', '/api/personal/gather', ['material' => 'holz'], $alex['token']);
+check($gatherHolz['status'] === 200, 'Holz gesammelt');
+$gatherAgain = apiCall('POST', '/api/personal/gather', ['material' => 'holz'], $alex['token']);
+check($gatherAgain['status'] === 429, 'Sammeln während Abklingzeit abgelehnt (429)');
+
+// Abklingzeit per DB überspringen statt in jedem Testlauf echt zu warten.
+$pdo->prepare("UPDATE players SET last_gather_at = UTC_TIMESTAMP() - INTERVAL 1 HOUR, holz = 100, fell = 100, metall = 100, pigment = 100
+               WHERE device_id = ?")->execute([$alex['deviceId']]);
+
+$craftMaske = apiCall('POST', '/api/personal/craft', ['equipmentTypeId' => 1], $alex['token']);
+check($craftMaske['status'] === 200, 'Eigene Holzmaske gebastelt');
+$craftFell = apiCall('POST', '/api/personal/craft', ['equipmentTypeId' => 2], $alex['token']);
+check($craftFell['status'] === 200, 'Eigenes Fellgewand gebastelt');
+
+$stateAfterCraft = apiCall('GET', '/api/state', null, $alex['token']);
+check($stateAfterCraft['body']['personal']['hasMaskeAndFell'] === true, 'state() zeigt hasMaskeAndFell=true');
+
+// --- Test 2b: Vereinsgründung ---
+
+echo "Test 2b: Vereinsgründung\n";
 $found = apiCall('POST', '/api/club/found', ['name' => 'Perchtler Reinischkogel ' . bin2hex(random_bytes(2))], $alex['token']);
 check($found['status'] === 200, 'Verein gegründet');
 $clubId = $found['body']['clubId'] ?? null;
@@ -86,11 +121,16 @@ check($foundAgain['status'] === 409, 'Zweite Vereinsgründung durch denselben Sp
 $state = apiCall('GET', '/api/state', null, $alex['token']);
 check($state['body']['role'] === 'obmann', 'state() zeigt Rolle "obmann"');
 check($state['body']['club']['id'] === $clubId, 'state() zeigt den gegründeten Verein');
+check(count($state['body']['club']['equipment']) === 2, 'Eigene Maske+Fell wurden in den Verein überführt');
 
 // --- Test 3: Mitgliedsbewerbung + Annahme ---
 
 echo "Test 3: Mitgliedsbewerbung + Annahme\n";
 $lyra = registerPlayer($createdDeviceIds, 'lyra');
+$blockedApply = apiCall('POST', '/api/club/apply', ['clubId' => $clubId, 'requestedRole' => 'treiber'], $lyra['token']);
+check($blockedApply['status'] === 403, 'Bewerbung ohne eigene Maske+Fell abgelehnt (403)');
+giveStarterGear($pdo, $lyra['deviceId']);
+
 $apply = apiCall('POST', '/api/club/apply', [
     'clubId' => $clubId, 'requestedRole' => 'treiber',
 ], $lyra['token']);
@@ -110,6 +150,13 @@ $lyraState = apiCall('GET', '/api/state', null, $lyra['token']);
 check($lyraState['body']['role'] === 'mitglied', 'Lyra ist jetzt Mitglied');
 check($lyraState['body']['membership']['role'] === 'treiber', 'Rolle "treiber" korrekt übernommen');
 
+$lyraEquipCountStmt = $pdo->prepare(
+    'SELECT COUNT(*) FROM club_equipment ce JOIN club_members cm ON cm.id = ce.assigned_member_id
+     WHERE cm.player_id = (SELECT id FROM players WHERE device_id = ?)'
+);
+$lyraEquipCountStmt->execute([$lyra['deviceId']]);
+check((int) $lyraEquipCountStmt->fetchColumn() === 2, "Lyras eigene Maske+Fell wurden ihr im Verein zugewiesen");
+
 $applyWhileMember = apiCall('POST', '/api/club/apply', ['clubId' => $clubId, 'requestedRole' => 'kappler'], $lyra['token']);
 check($applyWhileMember['status'] === 409, 'Bewerbung als bereits aktives Mitglied abgelehnt (409)');
 
@@ -121,6 +168,7 @@ $accepted = 1; // Lyra zählt schon
 for ($i = 0; $i < 4; $i++) {
     $p = registerPlayer($createdDeviceIds, 'fill' . $i);
     $fillers[] = $p;
+    giveStarterGear($pdo, $p['deviceId']);
     apiCall('POST', '/api/club/apply', ['clubId' => $clubId, 'requestedRole' => 'kappler'], $p['token']);
     $pending = apiCall('GET', '/api/state', null, $alex['token']);
     $appId = null;
@@ -153,6 +201,7 @@ check($queue['status'] === 200, 'Werkstatt-Auftrag (2x Holzmaske, einfach) einge
 $afterQueue = apiCall('GET', '/api/state', null, $alex['token']);
 check($afterQueue['body']['club']['holz'] === 160, 'Holz-Kosten korrekt abgebucht (200 - 2*20)');
 check(count($afterQueue['body']['club']['workshopQueue']) === 1, 'Ein Werkstatt-Auftrag in der Warteschlange sichtbar');
+$equipmentBeforeCraft = count($afterQueue['body']['club']['equipment']);
 
 // Zeit per DB vorspulen statt Minuten echt zu warten.
 $pdo->prepare('UPDATE workshop_queue SET started_at = UTC_TIMESTAMP() - INTERVAL 1 HOUR, finishes_at = UTC_TIMESTAMP() - INTERVAL 1 MINUTE WHERE club_id = ?')
@@ -160,7 +209,9 @@ $pdo->prepare('UPDATE workshop_queue SET started_at = UTC_TIMESTAMP() - INTERVAL
 
 $afterCraft = apiCall('GET', '/api/state', null, $alex['token']);
 check(count($afterCraft['body']['club']['workshopQueue']) === 0, 'Werkstatt-Auftrag nach Fälligkeit aus der Warteschlange verschwunden');
-check(count($afterCraft['body']['club']['equipment']) === 2, '2 Holzmasken jetzt im Vereinsbestand');
+// Vereinsbestand enthält zu diesem Zeitpunkt bereits die beim Gründen/Beitreten überführte
+// eigene Vorstufen-Ausrüstung aller bisherigen Mitglieder - deshalb Delta statt fixer Zahl prüfen.
+check(count($afterCraft['body']['club']['equipment']) === $equipmentBeforeCraft + 2, '2 neue Holzmasken zum Vereinsbestand hinzugekommen');
 
 // --- Test 6: Training ---
 
@@ -190,6 +241,7 @@ check($memberRow['status'] === 'available', 'Mitglied nach Training wieder verf�
 
 echo "Test 7: Fremdzugriff abgelehnt\n";
 $bob = registerPlayer($createdDeviceIds, 'bob');
+giveStarterGear($pdo, $bob['deviceId']);
 apiCall('POST', '/api/club/found', ['name' => 'Bobs Verein ' . bin2hex(random_bytes(2))], $bob['token']);
 $foreignDecide = apiCall('POST', '/api/club/applications/decide', ['applicationId' => 999999, 'accept' => true], $bob['token']);
 check($foreignDecide['status'] === 404, 'Nicht existierende/fremde Bewerbung abgelehnt (404, nicht 200)');

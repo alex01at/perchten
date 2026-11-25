@@ -20,6 +20,12 @@ final class GameEngine
     private const TRAINING_SECONDS_PER_LEVEL = 1800;
     private const TRAINING_CREDITS_PER_LEVEL = 50;
 
+    // Vorstufe vor dem Vereinsleben: ein Spieler ohne Verein sammelt selbst Material (mit
+    // Abklingzeit, damit es kein einmaliger Klick ist) und bastelt sich daraus eine einfache
+    // Maske + ein Fell - erst danach darf er einen Verein gründen oder beitreten.
+    private const GATHER_AMOUNT = 5;
+    private const GATHER_COOLDOWN_SECONDS = 20;
+
     private static function gameSpeed(): float
     {
         static $config = null;
@@ -144,6 +150,126 @@ final class GameEngine
         }
     }
 
+    // --- Vorstufe: eigenes Sammeln/Basteln vor dem Vereinsleben -----------
+
+    /** Lehnt ab, wenn der Spieler bereits einem Verein angehört - danach übernimmt die Werkstatt. */
+    private static function assertNoClubYet(PDO $pdo, int $playerId): void
+    {
+        if (self::findClubAsObmann($pdo, $playerId) !== false || self::findMembership($pdo, $playerId) !== false) {
+            Response::error('Du hast bereits einen Verein - nutze dessen Werkstatt', 409);
+        }
+    }
+
+    private static function hasOwnMaskeAndFell(PDO $pdo, int $playerId): bool
+    {
+        $stmt = $pdo->prepare(
+            "SELECT et.type FROM player_equipment pe
+             JOIN equipment_types et ON et.id = pe.equipment_type_id
+             WHERE pe.player_id = ?"
+        );
+        $stmt->execute([$playerId]);
+        $types = $stmt->fetchAll(PDO::FETCH_COLUMN);
+
+        return in_array('maske', $types, true) && in_array('fell', $types, true);
+    }
+
+    public static function gatherMaterial(PDO $pdo, int $playerId, string $material): array
+    {
+        if (!in_array($material, ['holz', 'fell', 'metall', 'pigment'], true)) {
+            Response::error('Unbekanntes Material', 422);
+        }
+
+        $pdo->beginTransaction();
+
+        try {
+            self::assertNoClubYet($pdo, $playerId);
+
+            $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
+            $stmt->execute([$playerId]);
+            $player = $stmt->fetch();
+
+            $cooldown = (int) (self::GATHER_COOLDOWN_SECONDS / self::gameSpeed());
+            if ($player['last_gather_at'] !== null) {
+                $readyAt = self::toEpoch($player['last_gather_at']) + $cooldown;
+                if (self::now()->getTimestamp() < $readyAt) {
+                    $pdo->rollBack();
+                    Response::error('Noch nicht bereit - warte noch ' . ($readyAt - self::now()->getTimestamp()) . 's', 429);
+                }
+            }
+
+            $pdo->prepare("UPDATE players SET {$material} = {$material} + ?, last_gather_at = UTC_TIMESTAMP() WHERE id = ?")
+                ->execute([self::GATHER_AMOUNT, $playerId]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['status' => 'ok'];
+    }
+
+    /** Vor dem ersten Verein nur einfache Qualität - die Werkstatt-Upgrades kommen erst mit dem Verein. */
+    public static function personalCraft(PDO $pdo, int $playerId, int $equipmentTypeId): array
+    {
+        $pdo->beginTransaction();
+
+        try {
+            self::assertNoClubYet($pdo, $playerId);
+
+            $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
+            $stmt->execute([$playerId]);
+            $player = $stmt->fetch();
+
+            $levelStmt = $pdo->prepare('SELECT * FROM equipment_levels WHERE equipment_type_id = ? AND quality_level = 1');
+            $levelStmt->execute([$equipmentTypeId]);
+            $level = $levelStmt->fetch();
+            if ($level === false) {
+                $pdo->rollBack();
+                Response::error('Unbekannte Ausrüstung', 404);
+            }
+
+            if ($player['holz'] < $level['cost_holz'] || $player['fell'] < $level['cost_fell']
+                || $player['metall'] < $level['cost_metall'] || $player['pigment'] < $level['cost_pigment']) {
+                $pdo->rollBack();
+                Response::error('Nicht genug Material', 422);
+            }
+
+            $pdo->prepare(
+                'UPDATE players SET holz = holz - ?, fell = fell - ?, metall = metall - ?, pigment = pigment - ? WHERE id = ?'
+            )->execute([$level['cost_holz'], $level['cost_fell'], $level['cost_metall'], $level['cost_pigment'], $playerId]);
+
+            $pdo->prepare('INSERT INTO player_equipment (player_id, equipment_type_id, quality_level) VALUES (?, ?, 1)')
+                ->execute([$playerId, $equipmentTypeId]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['status' => 'ok'];
+    }
+
+    /** Überführt die persönliche Vorstufen-Ausrüstung in den Verein - sie geht beim Eintritt nicht verloren. */
+    private static function transferPersonalEquipment(PDO $pdo, int $playerId, int $clubId, ?int $memberId): void
+    {
+        $stmt = $pdo->prepare('SELECT * FROM player_equipment WHERE player_id = ?');
+        $stmt->execute([$playerId]);
+
+        foreach ($stmt->fetchAll() as $item) {
+            $pdo->prepare(
+                'INSERT INTO club_equipment (club_id, equipment_type_id, quality_level, assigned_member_id) VALUES (?, ?, ?, ?)'
+            )->execute([$clubId, $item['equipment_type_id'], $item['quality_level'], $memberId]);
+        }
+
+        $pdo->prepare('DELETE FROM player_equipment WHERE player_id = ?')->execute([$playerId]);
+    }
+
     // --- Vereinsgründung / Mitgliedschaft ---------------------------------
 
     public static function foundClub(PDO $pdo, int $playerId, string $name): array
@@ -159,6 +285,9 @@ final class GameEngine
         if (self::findMembership($pdo, $playerId) !== false) {
             Response::error('Du bist bereits Mitglied in einem Verein - erst austreten', 409);
         }
+        if (!self::hasOwnMaskeAndFell($pdo, $playerId)) {
+            Response::error('Du brauchst zuerst eine eigene Maske und ein Fell, bevor du einen Verein gründen kannst', 403);
+        }
 
         try {
             $pdo->prepare('INSERT INTO clubs (name, obmann_player_id) VALUES (?, ?)')
@@ -170,22 +299,22 @@ final class GameEngine
             throw $e;
         }
 
-        return ['clubId' => (int) $pdo->lastInsertId()];
+        $clubId = (int) $pdo->lastInsertId();
+        self::transferPersonalEquipment($pdo, $playerId, $clubId, null);
+
+        return ['clubId' => $clubId];
     }
 
-    public static function applyToClub(
-        PDO $pdo,
-        int $playerId,
-        int $clubId,
-        string $requestedRole,
-        ?int $previewEquipmentTypeId,
-        ?int $previewQualityLevel
-    ): array {
+    public static function applyToClub(PDO $pdo, int $playerId, int $clubId, string $requestedRole): array
+    {
         if (self::findClubAsObmann($pdo, $playerId) !== false) {
             Response::error('Als Obmann kannst du dich keinem Verein anschließen', 409);
         }
         if (self::findMembership($pdo, $playerId) !== false) {
             Response::error('Du bist bereits Mitglied in einem Verein', 409);
+        }
+        if (!self::hasOwnMaskeAndFell($pdo, $playerId)) {
+            Response::error('Du brauchst zuerst eine eigene Maske und ein Fell, bevor du dich bewerben kannst', 403);
         }
 
         $clubStmt = $pdo->prepare('SELECT 1 FROM clubs WHERE id = ?');
@@ -201,14 +330,17 @@ final class GameEngine
         }
 
         $pdo->prepare(
-            'INSERT INTO applications (player_id, club_id, requested_role, preview_equipment_type_id, preview_quality_level)
-             VALUES (?, ?, ?, ?, ?)'
-        )->execute([$playerId, $clubId, $requestedRole, $previewEquipmentTypeId, $previewQualityLevel]);
+            'INSERT INTO applications (player_id, club_id, requested_role) VALUES (?, ?, ?)'
+        )->execute([$playerId, $clubId, $requestedRole]);
 
         return ['applicationId' => (int) $pdo->lastInsertId()];
     }
 
-    /** Der Obmann sieht offene Bewerbungen für den eigenen Verein, inkl. Masken-Vorschau. */
+    /**
+     * Der Obmann sieht offene Bewerbungen für den eigenen Verein, inkl. der ECHTEN, selbst
+     * gebastelten Maske des Bewerbers (aus player_equipment, nicht vom Client behauptet - sonst
+     * könnte sich jeder eine bessere Maske ausdenken als er tatsächlich besitzt).
+     */
     public static function listApplications(PDO $pdo, int $obmannPlayerId): array
     {
         $club = self::findClubAsObmann($pdo, $obmannPlayerId);
@@ -217,11 +349,13 @@ final class GameEngine
         }
 
         $stmt = $pdo->prepare(
-            "SELECT a.id, a.requested_role, a.preview_quality_level, a.created_at,
-                    p.username, et.name AS preview_equipment_name
+            "SELECT a.id, a.requested_role, a.created_at, p.username,
+                    (SELECT et.name FROM player_equipment pe
+                     JOIN equipment_types et ON et.id = pe.equipment_type_id
+                     WHERE pe.player_id = a.player_id AND et.type = 'maske'
+                     ORDER BY pe.quality_level DESC LIMIT 1) AS preview_equipment_name
              FROM applications a
              JOIN players p ON p.id = a.player_id
-             LEFT JOIN equipment_types et ON et.id = a.preview_equipment_type_id
              WHERE a.club_id = ? AND a.status = 'pending'
              ORDER BY a.created_at ASC"
         );
@@ -232,7 +366,6 @@ final class GameEngine
             'username' => $a['username'],
             'requestedRole' => $a['requested_role'],
             'previewEquipmentName' => $a['preview_equipment_name'],
-            'previewQualityLevel' => $a['preview_quality_level'] !== null ? (int) $a['preview_quality_level'] : null,
             'createdAt' => self::toEpoch($a['created_at']),
         ], $stmt->fetchAll())];
     }
@@ -272,6 +405,9 @@ final class GameEngine
                 $pdo->prepare(
                     'INSERT INTO club_members (club_id, player_id, role) VALUES (?, ?, ?)'
                 )->execute([$club['id'], $application['player_id'], $application['requested_role']]);
+                $newMemberId = (int) $pdo->lastInsertId();
+
+                self::transferPersonalEquipment($pdo, (int) $application['player_id'], (int) $club['id'], $newMemberId);
             }
 
             $pdo->prepare(
@@ -667,8 +803,38 @@ final class GameEngine
             return $result;
         }
 
+        $playerStmt = $pdo->prepare('SELECT * FROM players WHERE id = ?');
+        $playerStmt->execute([$playerId]);
+        $playerRow = $playerStmt->fetch();
+
+        $equipmentStmt = $pdo->prepare(
+            "SELECT pe.id, pe.quality_level, et.name, et.type FROM player_equipment pe
+             JOIN equipment_types et ON et.id = pe.equipment_type_id
+             WHERE pe.player_id = ?"
+        );
+        $equipmentStmt->execute([$playerId]);
+
+        $cooldown = (int) (self::GATHER_COOLDOWN_SECONDS / self::gameSpeed());
+        $readyAt = $playerRow['last_gather_at'] !== null
+            ? self::toEpoch($playerRow['last_gather_at']) + $cooldown
+            : 0;
+
         $result['role'] = null;
         $result['clubs'] = self::listClubs($pdo)['clubs'];
+        $result['personal'] = [
+            'holz' => (int) $playerRow['holz'],
+            'fell' => (int) $playerRow['fell'],
+            'metall' => (int) $playerRow['metall'],
+            'pigment' => (int) $playerRow['pigment'],
+            'gatherReadyAt' => $readyAt,
+            'equipment' => array_map(fn ($e) => [
+                'id' => (int) $e['id'],
+                'name' => $e['name'],
+                'type' => $e['type'],
+                'qualityLevel' => (int) $e['quality_level'],
+            ], $equipmentStmt->fetchAll()),
+            'hasMaskeAndFell' => self::hasOwnMaskeAndFell($pdo, $playerId),
+        ];
 
         return $result;
     }

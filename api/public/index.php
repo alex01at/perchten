@@ -46,11 +46,19 @@ $router->post('/api/club/apply', function (array $body) use ($pdo, $requirePlaye
     $player = $requirePlayer();
     $clubId = (int) ($body['clubId'] ?? 0);
     $requestedRole = (string) ($body['requestedRole'] ?? '');
-    $previewEquipmentTypeId = isset($body['previewEquipmentTypeId']) ? (int) $body['previewEquipmentTypeId'] : null;
-    $previewQualityLevel = isset($body['previewQualityLevel']) ? (int) $body['previewQualityLevel'] : null;
-    Response::json(GameEngine::applyToClub(
-        $pdo, (int) $player['id'], $clubId, $requestedRole, $previewEquipmentTypeId, $previewQualityLevel
-    ));
+    Response::json(GameEngine::applyToClub($pdo, (int) $player['id'], $clubId, $requestedRole));
+});
+
+$router->post('/api/personal/gather', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $material = (string) ($body['material'] ?? '');
+    Response::json(GameEngine::gatherMaterial($pdo, (int) $player['id'], $material));
+});
+
+$router->post('/api/personal/craft', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $equipmentTypeId = (int) ($body['equipmentTypeId'] ?? 0);
+    Response::json(GameEngine::personalCraft($pdo, (int) $player['id'], $equipmentTypeId));
 });
 
 $router->post('/api/club/applications/decide', function (array $body) use ($pdo, $requirePlayer) {

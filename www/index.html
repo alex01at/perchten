@@ -19,18 +19,41 @@
     </div>
 
     <!-- Noch kein eigener/kein Verein -->
-    <div id="onboarding-screen" class="hidden">
+    <div id="onboarding-screen" class="hidden" style="justify-content: flex-start; padding-top: 40px;">
         <h1>Willkommen, <span id="onboarding-username"></span></h1>
-        <p class="hint">Gründe deinen eigenen Verein oder bewirb dich bei einem bestehenden.</p>
+        <p class="hint" id="onboarding-hint"></p>
 
-        <div class="btn-row">
-            <input id="found-club-name" type="text" placeholder="Vereinsname" maxlength="60">
-            <button class="btn primary" id="found-club-submit">Verein gründen</button>
+        <div class="panel" id="personal-panel" style="width: 100%; max-width: 360px; text-align: left;">
+            <h2>Deine eigene Ausrüstung</h2>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;">
+                <div class="resource-chip"><span>🪵</span><span class="value" id="p-holz">0</span></div>
+                <div class="resource-chip"><span>🦫</span><span class="value" id="p-fell">0</span></div>
+                <div class="resource-chip"><span>⚒️</span><span class="value" id="p-metall">0</span></div>
+                <div class="resource-chip"><span>🎨</span><span class="value" id="p-pigment">0</span></div>
+            </div>
+            <div class="btn-row" style="flex-wrap: wrap;">
+                <button class="btn" data-gather="holz">🪵 Holz sammeln</button>
+                <button class="btn" data-gather="fell">🦫 Fell sammeln</button>
+                <button class="btn" data-gather="metall">⚒️ Metall sammeln</button>
+                <button class="btn" data-gather="pigment">🎨 Pigment sammeln</button>
+            </div>
+            <h3>Selbst basteln</h3>
+            <div id="personal-craft-options"></div>
+            <h3>Eigener Besitz</h3>
+            <div id="personal-equipment-list"></div>
         </div>
-        <p class="error-text" id="onboarding-error"></p>
 
-        <h3 style="color: var(--text-dim); margin-top: 18px;">Bestehende Vereine</h3>
-        <div class="club-list" id="club-list"></div>
+        <div class="panel" id="club-choice-panel" style="width: 100%; max-width: 360px; text-align: left;">
+            <h2>Verein gründen oder beitreten</h2>
+            <div class="btn-row">
+                <input id="found-club-name" type="text" placeholder="Vereinsname" maxlength="60">
+                <button class="btn primary" id="found-club-submit">Verein gründen</button>
+            </div>
+            <p class="error-text" id="onboarding-error"></p>
+
+            <h3>Bestehende Vereine</h3>
+            <div class="club-list" id="club-list"></div>
+        </div>
     </div>
 
     <!-- Hauptansicht -->
