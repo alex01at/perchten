@@ -124,12 +124,6 @@ const ChopMinigame = (() => {
             setTimeout(() => overlay.classList.remove('chop-shake'), 350);
         }
         spawnSplinters(zone === 'verfehlt' ? 3 : zone === 'gut' ? 6 : 10);
-
-        const axe = document.getElementById('chop-axe');
-        if (axe) {
-            axe.classList.add('chop-axe-swing');
-            setTimeout(() => axe.classList.remove('chop-axe-swing'), 300);
-        }
     }
 
     async function swing() {
@@ -137,9 +131,27 @@ const ChopMinigame = (() => {
         if (btn.disabled) return;
         btn.disabled = true;
 
+        // Eigene Zeitnahme GENAU beim Antippen (vor dem Netzwerk-Request) - auf dem Handy liegen
+        // oft 100-300ms Laufzeit zwischen Tippen und Server-Antwort, und das "perfekt"-Fenster
+        // ist nur ~50ms breit. Ohne das wäre die Trefferzone praktisch reiner Netzwerk-Zufall
+        // statt Geschicklichkeit. Der Server bleibt trotzdem die Autorität: er vertraut diesem
+        // Wert nur innerhalb einer Toleranz um seine eigene (am Server gemessene) verstrichene
+        // Zeit (siehe GameEngine::swingChop()), ein manipulierter Client kann sich also nicht
+        // einfach "immer perfekt" melden.
+        const clientElapsedSeconds = (Date.now() - clientStartMs) / 1000;
+
+        // Axt-Animation SOFORT auslösen, nicht erst nach der Server-Antwort - sonst fühlt sich
+        // jeder Schlag wegen der Netzwerk-Laufzeit zusätzlich verzögert/"langsam" an, obwohl nur
+        // die Wertung (Zone/Belohnung) tatsächlich auf die Antwort warten muss.
+        const axe = document.getElementById('chop-axe');
+        if (axe) {
+            axe.classList.add('chop-axe-swing');
+            setTimeout(() => axe.classList.remove('chop-axe-swing'), 300);
+        }
+
         let result;
         try {
-            result = await Api.post('/personal/chop/swing');
+            result = await Api.post('/personal/chop/swing', { clientElapsedSeconds });
         } catch (e) {
             showFeedback('verfehlt', 0);
             btn.disabled = false;

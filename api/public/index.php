@@ -61,9 +61,10 @@ $router->post('/api/personal/chop/start', function () use ($pdo, $requirePlayer)
     Response::json(GameEngine::startChopRound($pdo, (int) $player['id']));
 });
 
-$router->post('/api/personal/chop/swing', function () use ($pdo, $requirePlayer) {
+$router->post('/api/personal/chop/swing', function (array $body) use ($pdo, $requirePlayer) {
     $player = $requirePlayer();
-    Response::json(GameEngine::swingChop($pdo, (int) $player['id']));
+    $clientElapsedSeconds = isset($body['clientElapsedSeconds']) ? (float) $body['clientElapsedSeconds'] : null;
+    Response::json(GameEngine::swingChop($pdo, (int) $player['id'], $clientElapsedSeconds));
 });
 
 $router->post('/api/personal/fell/start', function () use ($pdo, $requirePlayer) {

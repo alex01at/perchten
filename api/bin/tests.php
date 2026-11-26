@@ -348,6 +348,42 @@ check($swing3['status'] === 200 && $swing3['body']['roundOver'] === true, 'Dritt
 $swing4 = apiCall('POST', '/api/personal/chop/swing', [], $holzi['token']);
 check($swing4['status'] === 409, 'Vierter Schlag ohne neue Runde abgelehnt (409)');
 
+// Latenz-Kompensation: der Client meldet seine eigene, lokal gemessene verstrichene Zeit mit
+// (auf einem echten Handy liegen 100-300ms Netzwerk-Laufzeit zwischen Antippen und Server-
+// Antwort, ohne Kompensation wäre der Treffer bei einem nur ~50ms breiten "perfekt"-Fenster
+// praktisch reiner Zufall - von einem Tester so gemeldet). Server vertraut dem Client-Wert nur
+// innerhalb von ±0.35s um seine eigene Messung.
+$pdo->prepare('UPDATE players SET last_chop_round_at = UTC_TIMESTAMP() - INTERVAL 1 HOUR WHERE device_id = ?')->execute([$holzi['deviceId']]);
+apiCall('POST', '/api/personal/chop/start', [], $holzi['token']);
+// Server misst 0.3s seit Rundenstart (wäre unkompensiert "verfehlt", da außerhalb der 45%-Zone),
+// Client meldet 0 (will exakt die Mitte getroffen haben) - Differenz 0.3s liegt INNERHALB der
+// Toleranz (0.35s) und wird deshalb voll vertraut.
+$pdo->prepare('UPDATE players SET chop_round_started_at = ? WHERE device_id = ?')
+    ->execute([microtime(true) - 0.3, $holzi['deviceId']]);
+$swingCompensated = apiCall('POST', '/api/personal/chop/swing', ['clientElapsedSeconds' => 0], $holzi['token']);
+check($swingCompensated['status'] === 200 && $swingCompensated['body']['zone'] === 'perfekt',
+    'Client-Zeitangabe innerhalb der Toleranz (0.3s) wird voll übernommen -> "perfekt"');
+
+$pdo->prepare('UPDATE players SET last_chop_round_at = UTC_TIMESTAMP() - INTERVAL 1 HOUR WHERE device_id = ?')->execute([$holzi['deviceId']]);
+apiCall('POST', '/api/personal/chop/start', [], $holzi['token']);
+// Dieselbe Server-Elapsed (0.3s) OHNE Client-Angabe -> keine Kompensation -> "verfehlt".
+$pdo->prepare('UPDATE players SET chop_round_started_at = ? WHERE device_id = ?')
+    ->execute([microtime(true) - 0.3, $holzi['deviceId']]);
+$swingUncompensated = apiCall('POST', '/api/personal/chop/swing', [], $holzi['token']);
+check($swingUncompensated['status'] === 200 && $swingUncompensated['body']['zone'] === 'verfehlt',
+    'Dieselbe Situation ohne Client-Zeitangabe bleibt "verfehlt" (keine Kompensation)');
+
+$pdo->prepare('UPDATE players SET last_chop_round_at = UTC_TIMESTAMP() - INTERVAL 1 HOUR WHERE device_id = ?')->execute([$holzi['deviceId']]);
+apiCall('POST', '/api/personal/chop/start', [], $holzi['token']);
+// Server misst 1.0s, Client behauptet 0 (Differenz 1.0s, WEIT außerhalb der 0.35s-Toleranz) ->
+// wird auf den Toleranzrand gekappt (effektiv 1.0 - 0.35 = 0.65s), nicht blind übernommen -
+// sonst könnte ein manipulierter Client immer "perfekt" melden.
+$pdo->prepare('UPDATE players SET chop_round_started_at = ? WHERE device_id = ?')
+    ->execute([microtime(true) - 1.0, $holzi['deviceId']]);
+$swingClamped = apiCall('POST', '/api/personal/chop/swing', ['clientElapsedSeconds' => 0], $holzi['token']);
+check($swingClamped['status'] === 200 && $swingClamped['body']['zone'] === 'gut',
+    'Unplausible Client-Zeitangabe (1.0s Differenz) wird auf die Toleranzgrenze gekappt, nicht blind übernommen');
+
 // Abklingzeit-Start per DB auf "gerade eben" setzen statt von der echten Laufzeit der
 // vorherigen curl-Aufrufe abhängig zu sein (sonst flaky, je nach Server-Last).
 $pdo->prepare('UPDATE players SET last_chop_round_at = UTC_TIMESTAMP() WHERE device_id = ?')->execute([$holzi['deviceId']]);
@@ -355,7 +391,7 @@ $startTooSoon = apiCall('POST', '/api/personal/chop/start', [], $holzi['token'])
 check($startTooSoon['status'] === 429, 'Neue Runde während Abklingzeit abgelehnt (429)');
 
 $holziState = apiCall('GET', '/api/state', null, $holzi['token']);
-check($holziState['body']['personal']['holz'] === 5, 'Nur der perfekte Treffer wurde gutgeschrieben (5 Holz gesamt)');
+check($holziState['body']['personal']['holz'] === 12, 'Perfekter Treffer (5) + kompensierter Treffer (5) + gekappter Treffer (2) = 12 Holz gesamt');
 
 // --- Test 10: Fell-striegeln-Minispiel ---
 

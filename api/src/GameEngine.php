@@ -31,6 +31,15 @@ final class GameEngine
     // rechts) - der Client bekommt den Rundenstart zum Nachanimieren, aber NIE Einfluss auf
     // die tatsächliche Wertung.
     private const CHOP_PERIOD_SECONDS = 1.6;
+    // Das "perfekt"-Fenster ist nur ~50ms breit (siehe chopZone()) - auf einem echten Handy über
+    // WLAN liegen allein schon 100-300ms Netzwerk-Laufzeit zwischen Antippen und Server-Antwort,
+    // ohne Kompensation wäre der Treffer praktisch reiner Zufall statt Geschicklichkeit (von
+    // einem Tester so gemeldet). Der Client meldet deshalb seine EIGENE, lokal beim Antippen
+    // gemessene verstrichene Zeit mit - der Server vertraut ihr aber nur innerhalb dieser
+    // Toleranz um seine eigene (an der Ankunftszeit gemessene) verstrichene Zeit, alles darüber
+    // hinaus wird auf den Rand der Toleranz gekappt (verhindert, dass ein manipulierter Client
+    // sich einfach "immer perfekt" meldet).
+    private const CHOP_LATENCY_COMPENSATION_MAX_SECONDS = 0.35;
     private const CHOP_SWINGS_PER_ROUND = 3;
     private const CHOP_PERFECT_HALF_WIDTH = 5.0;   // Grün: 45-55
     private const CHOP_GOOD_HALF_WIDTH = 45.0;     // Gelb: 5-45 / 55-95, Rest (Rand) = Rot
@@ -348,7 +357,7 @@ final class GameEngine
         ];
     }
 
-    public static function swingChop(PDO $pdo, int $playerId): array
+    public static function swingChop(PDO $pdo, int $playerId, ?float $clientElapsedSeconds = null): array
     {
         $pdo->beginTransaction();
 
@@ -362,7 +371,15 @@ final class GameEngine
                 Response::error('Keine aktive Runde - erst eine neue starten', 409);
             }
 
-            $elapsed = microtime(true) - (float) $player['chop_round_started_at'];
+            $serverElapsed = microtime(true) - (float) $player['chop_round_started_at'];
+            $elapsed = $serverElapsed;
+            if ($clientElapsedSeconds !== null) {
+                $diff = max(
+                    -self::CHOP_LATENCY_COMPENSATION_MAX_SECONDS,
+                    min(self::CHOP_LATENCY_COMPENSATION_MAX_SECONDS, $clientElapsedSeconds - $serverElapsed)
+                );
+                $elapsed = $serverElapsed + $diff;
+            }
             $position = self::chopPosition($elapsed);
             [$zone, $reward] = self::chopZone($position);
 
