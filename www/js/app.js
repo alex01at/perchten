@@ -387,6 +387,21 @@
 
         let html = '';
 
+        // Für JEDES Mitglied sichtbar (nicht nur den Obmann) - die Minispiele sind die aktive
+        // Beschäftigung neben der passiven Grundproduktion, Belohnung landet direkt im
+        // gemeinsamen Vereins-Rohstoffpool (siehe GameEngine::creditResource()).
+        html += `
+            <div class="panel">
+                <h2>Rohstoffe für den Verein sammeln</h2>
+                <div class="btn-row" style="flex-wrap: wrap;">
+                    <button class="btn" id="chop-open-btn">🪓 Holz spalten</button>
+                    <button class="btn" id="fell-open-btn">🦫 Fell striegeln</button>
+                    <button class="btn" id="forge-open-btn">⚒️ In der Schmiede</button>
+                    <button class="btn" data-gather="pigment">🎨 Pigment sammeln</button>
+                </div>
+            </div>
+        `;
+
         if (state.role === 'obmann') {
             html += '<div class="panel"><h2>Werkstatt - Ausrüstung herstellen</h2><div class="craft-grid">';
             Object.entries(byType).forEach(([typeId, info]) => {
@@ -558,25 +573,24 @@
         }
     });
 
-    el('onboarding-screen').addEventListener('click', async (evt) => {
+    // Gemeinsame Minispiel-/Sammel-Klicks - werden sowohl auf dem Onboarding-Screen (vor dem
+    // ersten Verein, Belohnung landet persönlich) als auch im Werkstatt-Tab (mit Verein,
+    // Belohnung landet direkt im Vereins-Rohstoffpool, siehe GameEngine::creditResource())
+    // gebraucht - die Minispiele selbst unterscheiden serverseitig nicht zwischen beiden Fällen.
+    async function handleMinigameAndGatherClicks(evt) {
         if (evt.target.closest('#chop-open-btn')) {
             ChopMinigame.open(() => refresh());
-            return;
+            return true;
         }
 
         if (evt.target.closest('#fell-open-btn')) {
             FellMinigame.open(() => refresh());
-            return;
+            return true;
         }
 
         if (evt.target.closest('#forge-open-btn')) {
             ForgeMinigame.open(() => refresh());
-            return;
-        }
-
-        if (evt.target.closest('#shop-open-btn')) {
-            showShop();
-            return;
+            return true;
         }
 
         const gatherBtn = evt.target.closest('[data-gather]');
@@ -587,7 +601,22 @@
             } catch (e) {
                 showToast(e.message || 'Noch nicht bereit');
             }
+            return true;
         }
+
+        return false;
+    }
+
+    el('onboarding-screen').addEventListener('click', async (evt) => {
+        if (await handleMinigameAndGatherClicks(evt)) return;
+
+        if (evt.target.closest('#shop-open-btn')) {
+            showShop();
+        }
+    });
+
+    el('tab-werkstatt').addEventListener('click', async (evt) => {
+        await handleMinigameAndGatherClicks(evt);
     });
 
     el('shop-back-btn').addEventListener('click', hideShop);

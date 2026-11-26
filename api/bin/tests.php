@@ -472,6 +472,40 @@ check($hammerExpired['status'] === 409, 'Schlag nach Zeitablauf der Runde abgele
 $schmidState = apiCall('GET', '/api/state', null, $schmid['token']);
 check($schmidState['body']['personal']['metall'] === 10, 'Alle gewerteten Treffer wurden gutgeschrieben (0+3+1+0+3+3=10 Metall)');
 
+// --- Test 12: Minispiele/Sammeln bleiben auch MIT Verein nutzbar, Belohnung geht an den Verein ---
+
+echo "Test 12: Minispiele mit Verein - Belohnung geht in den Vereins-Rohstoffpool\n";
+$wirtin = registerPlayer($createdDeviceIds, 'wirtin');
+giveStarterGear($pdo, $wirtin['deviceId']);
+$foundResult = apiCall('POST', '/api/club/found', ['name' => 'Rohstoff-Testverein'], $wirtin['token']);
+check($foundResult['status'] === 200, 'Verein für den Minispiel-Zugriffstest gegründet');
+
+$clubBefore = apiCall('GET', '/api/state', null, $wirtin['token'])['body']['club'];
+
+$pigmentWithClub = apiCall('POST', '/api/personal/gather', ['material' => 'pigment'], $wirtin['token']);
+check($pigmentWithClub['status'] === 200, 'Pigment-Klick-Sammler funktioniert trotz Verein (409 wäre der alte Bug)');
+
+$chopStartWithClub = apiCall('POST', '/api/personal/forge/start', [], $wirtin['token']);
+check($chopStartWithClub['status'] === 200, 'Schmiede-Runde startet trotz Verein (409 wäre der alte Bug)');
+$pdo->prepare('UPDATE players SET forge_heat = 75, forge_heat_updated_at = ? WHERE device_id = ?')
+    ->execute([microtime(true), $wirtin['deviceId']]);
+$hammerWithClub = apiCall('POST', '/api/personal/forge/hammer', [], $wirtin['token']);
+check($hammerWithClub['status'] === 200 && $hammerWithClub['body']['reward'] === 3, 'Hammerschlag trotz Verein gewertet (+3 Metall)');
+
+// Sobald ein Spieler einem Verein angehört, liefert state() keinen 'personal'-Zweig mehr (siehe
+// GameEngine::state()) - persönliche Spalten direkt per DB gegenprüfen statt über die API.
+$wirtinPersonalStmt = $pdo->prepare('SELECT pigment, metall FROM players WHERE device_id = ?');
+$wirtinPersonalStmt->execute([$wirtin['deviceId']]);
+$wirtinPersonal = $wirtinPersonalStmt->fetch(PDO::FETCH_ASSOC);
+check((int) $wirtinPersonal['pigment'] === 0 && (int) $wirtinPersonal['metall'] === 0,
+    'Persönliche Rohstoffe des Mitglieds bleiben unverändert (0) - die Belohnung ging NICHT dorthin');
+
+$stateAfter = apiCall('GET', '/api/state', null, $wirtin['token']);
+check($stateAfter['body']['club']['pigment'] === $clubBefore['pigment'] + 5,
+    'Vereins-Pigment um die Sammel-Menge (5) gestiegen');
+check($stateAfter['body']['club']['metall'] === $clubBefore['metall'] + 3,
+    'Vereins-Metall um die Hammerschlag-Belohnung (3) gestiegen');
+
 // --- Aufräumen -------------------------------------------------------------------------------
 
 if ($createdDeviceIds !== []) {

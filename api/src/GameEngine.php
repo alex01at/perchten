@@ -201,6 +201,39 @@ final class GameEngine
         }
     }
 
+    /** Verein-ID, wenn der Spieler Obmann ODER Mitglied ist - sonst null (noch kein Verein). */
+    private static function findPlayerClubId(PDO $pdo, int $playerId): ?int
+    {
+        $club = self::findClubAsObmann($pdo, $playerId);
+        if ($club !== false) {
+            return (int) $club['id'];
+        }
+
+        $membership = self::findMembership($pdo, $playerId);
+
+        return $membership !== false ? (int) $membership['club_id'] : null;
+    }
+
+    /**
+     * Schreibt eine Minispiel-/Sammel-Belohnung gut - in den eigenen Vorrat, solange der Spieler
+     * noch keinen Verein hat, danach direkt in den gemeinsamen Rohstoff-Pool des Vereins (macht
+     * die Minispiele zur aktiven Mitglieder-Beschäftigung neben der passiven Produktion, statt
+     * nach dem Beitritt komplett zu sperren).
+     */
+    private static function creditResource(PDO $pdo, int $playerId, string $material, int $amount): void
+    {
+        if ($amount <= 0) {
+            return;
+        }
+
+        $clubId = self::findPlayerClubId($pdo, $playerId);
+        if ($clubId !== null) {
+            $pdo->prepare("UPDATE clubs SET {$material} = {$material} + ? WHERE id = ?")->execute([$amount, $clubId]);
+        } else {
+            $pdo->prepare("UPDATE players SET {$material} = {$material} + ? WHERE id = ?")->execute([$amount, $playerId]);
+        }
+    }
+
     private static function hasOwnMaskeAndFell(PDO $pdo, int $playerId): bool
     {
         $stmt = $pdo->prepare(
@@ -228,8 +261,6 @@ final class GameEngine
         $pdo->beginTransaction();
 
         try {
-            self::assertNoClubYet($pdo, $playerId);
-
             $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
             $stmt->execute([$playerId]);
             $player = $stmt->fetch();
@@ -243,8 +274,8 @@ final class GameEngine
                 }
             }
 
-            $pdo->prepare("UPDATE players SET {$material} = {$material} + ?, last_gather_at = UTC_TIMESTAMP() WHERE id = ?")
-                ->execute([self::GATHER_AMOUNT, $playerId]);
+            $pdo->prepare('UPDATE players SET last_gather_at = UTC_TIMESTAMP() WHERE id = ?')->execute([$playerId]);
+            self::creditResource($pdo, $playerId, $material, self::GATHER_AMOUNT);
 
             $pdo->commit();
         } catch (Throwable $e) {
@@ -280,8 +311,6 @@ final class GameEngine
         $pdo->beginTransaction();
 
         try {
-            self::assertNoClubYet($pdo, $playerId);
-
             $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
             $stmt->execute([$playerId]);
             $player = $stmt->fetch();
@@ -324,8 +353,6 @@ final class GameEngine
         $pdo->beginTransaction();
 
         try {
-            self::assertNoClubYet($pdo, $playerId);
-
             $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
             $stmt->execute([$playerId]);
             $player = $stmt->fetch();
@@ -343,8 +370,9 @@ final class GameEngine
             $roundOver = $swingsUsed >= self::CHOP_SWINGS_PER_ROUND;
 
             $pdo->prepare(
-                'UPDATE players SET holz = holz + ?, chop_swings_used = ?, chop_round_started_at = ? WHERE id = ?'
-            )->execute([$reward, $swingsUsed, $roundOver ? null : $player['chop_round_started_at'], $playerId]);
+                'UPDATE players SET chop_swings_used = ?, chop_round_started_at = ? WHERE id = ?'
+            )->execute([$swingsUsed, $roundOver ? null : $player['chop_round_started_at'], $playerId]);
+            self::creditResource($pdo, $playerId, 'holz', $reward);
 
             $pdo->commit();
         } catch (Throwable $e) {
@@ -369,8 +397,6 @@ final class GameEngine
         $pdo->beginTransaction();
 
         try {
-            self::assertNoClubYet($pdo, $playerId);
-
             $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
             $stmt->execute([$playerId]);
             $player = $stmt->fetch();
@@ -415,8 +441,6 @@ final class GameEngine
         $pdo->beginTransaction();
 
         try {
-            self::assertNoClubYet($pdo, $playerId);
-
             $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
             $stmt->execute([$playerId]);
             $player = $stmt->fetch();
@@ -435,9 +459,8 @@ final class GameEngine
                 $reward += (int) ceil($reward * self::FELL_BONUS_PERCENT / 100);
             }
 
-            $pdo->prepare(
-                'UPDATE players SET fell = fell + ?, fell_round_started_at = NULL WHERE id = ?'
-            )->execute([$reward, $playerId]);
+            $pdo->prepare('UPDATE players SET fell_round_started_at = NULL WHERE id = ?')->execute([$playerId]);
+            self::creditResource($pdo, $playerId, 'fell', $reward);
 
             $pdo->commit();
         } catch (Throwable $e) {
@@ -478,8 +501,6 @@ final class GameEngine
         $pdo->beginTransaction();
 
         try {
-            self::assertNoClubYet($pdo, $playerId);
-
             $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
             $stmt->execute([$playerId]);
             $player = $stmt->fetch();
@@ -527,8 +548,6 @@ final class GameEngine
         $pdo->beginTransaction();
 
         try {
-            self::assertNoClubYet($pdo, $playerId);
-
             $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
             $stmt->execute([$playerId]);
             $player = $stmt->fetch();
@@ -558,8 +577,6 @@ final class GameEngine
         $pdo->beginTransaction();
 
         try {
-            self::assertNoClubYet($pdo, $playerId);
-
             $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
             $stmt->execute([$playerId]);
             $player = $stmt->fetch();
@@ -588,13 +605,14 @@ final class GameEngine
             $roundOver = $progress >= self::FORGE_TARGET_METALL || $elapsedAfterHit >= self::FORGE_ROUND_SECONDS;
 
             $pdo->prepare(
-                'UPDATE players SET metall = metall + ?, forge_heat = ?, forge_heat_updated_at = ?,
+                'UPDATE players SET forge_heat = ?, forge_heat_updated_at = ?,
                  forge_progress_metall = ?, forge_round_started_at = ? WHERE id = ?'
             )->execute([
-                $reward, $heat, $now, $progress,
+                $heat, $now, $progress,
                 $roundOver ? null : $player['forge_round_started_at'],
                 $playerId,
             ]);
+            self::creditResource($pdo, $playerId, 'metall', $reward);
 
             $pdo->commit();
         } catch (Throwable $e) {
