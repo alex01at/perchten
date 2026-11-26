@@ -199,7 +199,7 @@
 
         el('onboarding-hint').textContent = ready
             ? 'Du hast eine eigene Maske und ein Fell - gründe einen Verein oder bewirb dich bei einem bestehenden.'
-            : 'Sammle Material und bastle dir zuerst eine eigene Maske und ein Fell, bevor du ins Vereinsleben einsteigen kannst.';
+            : 'Sammle Material und kaufe dir zuerst im Shop eine eigene Maske und ein Fell, bevor du ins Vereinsleben einsteigen kannst.';
 
         el('p-holz').textContent = personal.holz;
         el('p-fell').textContent = personal.fell;
@@ -226,14 +226,14 @@
             const row = document.createElement('div');
             row.className = 'quality-row';
             row.innerHTML = `<span>${escapeHtml(opt.name)} <span class="row-sub">${cost}</span></span>
-                <button class="btn" data-personal-craft="${opt.equipmentTypeId}">Basteln</button>`;
+                <button class="btn" data-personal-craft="${opt.equipmentTypeId}">Kaufen</button>`;
             craftOptions.appendChild(row);
         });
 
         const equipmentList = el('personal-equipment-list');
         equipmentList.innerHTML = (personal.equipment || []).map(e =>
             `<div class="row-sub">${escapeHtml(e.name)} (${qualityName(e.qualityLevel)})</div>`
-        ).join('') || '<p class="hint">Noch nichts gebastelt.</p>';
+        ).join('') || '<p class="hint">Noch nichts gekauft.</p>';
 
         el('club-choice-panel').classList.toggle('hidden', !ready);
 
@@ -517,7 +517,7 @@
         if (craftBtn) {
             try {
                 await Api.post('/personal/craft', { equipmentTypeId: parseInt(craftBtn.dataset.personalCraft, 10) });
-                showToast('Gebastelt!');
+                showToast('Gekauft!');
                 await refresh();
             } catch (e) {
                 showToast(e.message || 'Nicht genug Material');
