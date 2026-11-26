@@ -50,6 +50,11 @@
             // ursprünglichen Ebenen-Konzept vorgesehen. Bisher nur Qualitätsstufe 1 ("Märzen-
             // Loavn") als echtes Bild vorhanden; 2/3 fallen (noch) auf den Kopf zurück.
             maske: { 1: 'img/avatar/maerzen_loavn.png' },
+            // Fell liegt als eigenes Ebenen-Bild VOR dem Kopf/Körper (Reihenfolge wie im
+            // ursprünglichen Ebenen-Konzept: Basis-Körper -> Kopf -> Fell -> Maske), bereits auf
+            // dieselbe 550x872-Leinwand ausgerichtet (Schulterbreite+Position per Debug-Overlay
+            // kalibriert, siehe Projekt-Memory).
+            fell: 'img/avatar/fell_layer.png',
         },
         weiblich: { body: 'img/avatar/basis_koerper_w.png', head: 'img/avatar/kopf_basis_w.png' },
     };
@@ -67,16 +72,20 @@
     function buildAvatarMarkup(gender, maskeQuality, hasFell) {
         const real = REAL_AVATAR_ASSETS[gender];
         if (real) {
-            // Fell hat noch kein echtes Bild-Layer - bis es da ist, bleibt der Körper
-            // unverändert, der Ausrüstungsstand steht daneben als Text (siehe
-            // renderOnboarding/renderVereinTab), statt etwas Unpassendes zu überlagern.
             const maskeSrc = real.maske && real.maske[maskeQuality];
             const headLayer = maskeSrc
                 ? `<img class="avatar-real-layer" src="${maskeSrc}" alt="">`
                 : `<img class="avatar-real-layer" src="${real.head}" alt="">`;
+            // Fell nur für "männlich" als echtes Bild vorhanden - "weiblich" hat noch kein
+            // Fell-Layer, bleibt also vorerst ohne Überlagerung (Ausrüstungsstand steht dann
+            // weiterhin als Text daneben, siehe renderOnboarding/renderVereinTab).
+            const fellLayer = (hasFell && real.fell)
+                ? `<img class="avatar-real-layer" src="${real.fell}" alt="">`
+                : '';
 
             return `<div class="avatar-real">
                 <img class="avatar-real-layer" src="${real.body}" alt="">
+                ${fellLayer}
                 ${headLayer}
             </div>`;
         }
