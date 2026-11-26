@@ -963,7 +963,7 @@ final class GameEngine
         $playerRow = $playerStmt->fetch();
 
         $equipmentStmt = $pdo->prepare(
-            "SELECT pe.id, pe.quality_level, et.name, et.type FROM player_equipment pe
+            "SELECT pe.id, pe.equipment_type_id, pe.quality_level, et.name, et.type FROM player_equipment pe
              JOIN equipment_types et ON et.id = pe.equipment_type_id
              WHERE pe.player_id = ?"
         );
@@ -984,6 +984,7 @@ final class GameEngine
             'gatherReadyAt' => $readyAt,
             'equipment' => array_map(fn ($e) => [
                 'id' => (int) $e['id'],
+                'equipmentTypeId' => (int) $e['equipment_type_id'],
                 'name' => $e['name'],
                 'type' => $e['type'],
                 'qualityLevel' => (int) $e['quality_level'],

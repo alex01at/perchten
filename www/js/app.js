@@ -241,6 +241,10 @@
 
     // Eigener Bildschirm (nicht Teil der Sammel-Vorstufe) - aktuell nur der allgemeine Shop vor
     // dem Verein, später soll derselbe Rahmen auch für einen Vereinsshop genutzt werden.
+    const SHOP_ICON_BY_KIND = {
+        maske: '🎭', fell: '🧥', schellen: '🔔', kette: '⛓️', fackel: '🔥',
+    };
+
     function renderShop() {
         if (!state || !state.personal) return;
         const personal = state.personal;
@@ -248,6 +252,12 @@
         const catalog = state.equipmentCatalog || [];
         const maskeType = catalog.find(e => e.kind === 'maske' && e.qualityLevel === 1);
         const fellType = catalog.find(e => e.kind === 'fell' && e.qualityLevel === 1);
+
+        const ownedCountByType = {};
+        (personal.equipment || []).forEach(e => {
+            ownedCountByType[e.equipmentTypeId] = (ownedCountByType[e.equipmentTypeId] || 0) + 1;
+        });
+
         const items = el('shop-items');
         items.innerHTML = '';
         [maskeType, fellType].filter(Boolean).forEach(opt => {
@@ -257,17 +267,18 @@
                 opt.costMetall ? `${opt.costMetall}⚒️` : '',
                 opt.costPigment ? `${opt.costPigment}🎨` : '',
             ].filter(Boolean).join(' ');
-            const row = document.createElement('div');
-            row.className = 'quality-row';
-            row.innerHTML = `<span>${escapeHtml(opt.name)} <span class="row-sub">${cost}</span></span>
-                <button class="btn" data-personal-craft="${opt.equipmentTypeId}">Kaufen</button>`;
-            items.appendChild(row);
+            const owned = ownedCountByType[opt.equipmentTypeId] || 0;
+            const card = document.createElement('div');
+            card.className = 'shop-card';
+            card.innerHTML = `
+                ${owned > 0 ? `<span class="shop-card-badge">✓ ${owned > 1 ? owned + '×' : ''} Gekauft</span>` : ''}
+                <div class="shop-card-icon">${SHOP_ICON_BY_KIND[opt.kind] || '📦'}</div>
+                <div class="row-title">${escapeHtml(opt.name)}</div>
+                <div class="row-sub">${cost}</div>
+                <button class="btn primary shop-card-buy" data-personal-craft="${opt.equipmentTypeId}">Kaufen</button>
+            `;
+            items.appendChild(card);
         });
-
-        const owned = el('shop-owned-list');
-        owned.innerHTML = (personal.equipment || []).map(e =>
-            `<div class="row-sub">${escapeHtml(e.name)} (${qualityName(e.qualityLevel)})</div>`
-        ).join('') || '<p class="hint">Noch nichts gekauft.</p>';
     }
 
     function showShop() {
