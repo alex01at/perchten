@@ -26,6 +26,18 @@ final class GameEngine
     private const GATHER_AMOUNT = 5;
     private const GATHER_COOLDOWN_SECONDS = 20;
 
+    // Zirbenholz-spalten-Minispiel: 3 Schläge pro Runde, Trefferzone wird serverseitig aus der
+    // seit Rundenstart verstrichenen Zeit berechnet (Sinus-Pendel, 0=ganz links, 100=ganz
+    // rechts) - der Client bekommt den Rundenstart zum Nachanimieren, aber NIE Einfluss auf
+    // die tatsächliche Wertung.
+    private const CHOP_PERIOD_SECONDS = 1.6;
+    private const CHOP_SWINGS_PER_ROUND = 3;
+    private const CHOP_PERFECT_HALF_WIDTH = 5.0;   // Grün: 45-55
+    private const CHOP_GOOD_HALF_WIDTH = 45.0;     // Gelb: 5-45 / 55-95, Rest (Rand) = Rot
+    private const CHOP_PERFECT_REWARD = 5;
+    private const CHOP_GOOD_REWARD = 2;
+    private const CHOP_ROUND_COOLDOWN_SECONDS = 15;
+
     private static function gameSpeed(): float
     {
         static $config = null;
@@ -175,7 +187,9 @@ final class GameEngine
 
     public static function gatherMaterial(PDO $pdo, int $playerId, string $material): array
     {
-        if (!in_array($material, ['holz', 'fell', 'metall', 'pigment'], true)) {
+        // Holz kommt jetzt ausschließlich über das Zirbenholz-Spalten-Minispiel
+        // (siehe startChopRound()/swingChop()), nicht mehr über den einfachen Klick-Sammler.
+        if (!in_array($material, ['fell', 'metall', 'pigment'], true)) {
             Response::error('Unbekanntes Material', 422);
         }
 
@@ -209,6 +223,113 @@ final class GameEngine
         }
 
         return ['status' => 'ok'];
+    }
+
+    private static function chopPosition(float $elapsedSeconds): float
+    {
+        return 50.0 + 50.0 * sin(2 * M_PI * $elapsedSeconds / self::CHOP_PERIOD_SECONDS);
+    }
+
+    private static function chopZone(float $position): array
+    {
+        $dist = abs($position - 50.0);
+        if ($dist <= self::CHOP_PERFECT_HALF_WIDTH) {
+            return ['perfekt', self::CHOP_PERFECT_REWARD];
+        }
+        if ($dist <= self::CHOP_GOOD_HALF_WIDTH) {
+            return ['gut', self::CHOP_GOOD_REWARD];
+        }
+
+        return ['verfehlt', 0];
+    }
+
+    public static function startChopRound(PDO $pdo, int $playerId): array
+    {
+        $pdo->beginTransaction();
+
+        try {
+            self::assertNoClubYet($pdo, $playerId);
+
+            $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
+            $stmt->execute([$playerId]);
+            $player = $stmt->fetch();
+
+            // KEIN (int)-Cast hier - anders als bei den anderen Cooldowns (volle Sekunden) kann
+            // diese Abklingzeit bei hohem game_speed unter 1s fallen und würde sonst auf 0
+            // abgerundet und komplett wirkungslos werden (beim Testen selbst gefunden).
+            $cooldown = self::CHOP_ROUND_COOLDOWN_SECONDS / self::gameSpeed();
+            if ($player['last_chop_round_at'] !== null) {
+                $readyAt = self::toEpoch($player['last_chop_round_at']) + $cooldown;
+                if (self::now()->getTimestamp() < $readyAt) {
+                    $pdo->rollBack();
+                    Response::error('Noch nicht bereit - warte noch ' . ($readyAt - self::now()->getTimestamp()) . 's', 429);
+                }
+            }
+
+            $startedAt = microtime(true);
+            $pdo->prepare(
+                'UPDATE players SET chop_round_started_at = ?, chop_swings_used = 0, last_chop_round_at = UTC_TIMESTAMP() WHERE id = ?'
+            )->execute([$startedAt, $playerId]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return [
+            'roundStartedAt' => $startedAt,
+            'serverNow' => microtime(true),
+            'periodSeconds' => self::CHOP_PERIOD_SECONDS,
+            'swingsTotal' => self::CHOP_SWINGS_PER_ROUND,
+        ];
+    }
+
+    public static function swingChop(PDO $pdo, int $playerId): array
+    {
+        $pdo->beginTransaction();
+
+        try {
+            self::assertNoClubYet($pdo, $playerId);
+
+            $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
+            $stmt->execute([$playerId]);
+            $player = $stmt->fetch();
+
+            if ($player['chop_round_started_at'] === null || (int) $player['chop_swings_used'] >= self::CHOP_SWINGS_PER_ROUND) {
+                $pdo->rollBack();
+                Response::error('Keine aktive Runde - erst eine neue starten', 409);
+            }
+
+            $elapsed = microtime(true) - (float) $player['chop_round_started_at'];
+            $position = self::chopPosition($elapsed);
+            [$zone, $reward] = self::chopZone($position);
+
+            $swingsUsed = (int) $player['chop_swings_used'] + 1;
+            $roundOver = $swingsUsed >= self::CHOP_SWINGS_PER_ROUND;
+
+            $pdo->prepare(
+                'UPDATE players SET holz = holz + ?, chop_swings_used = ?, chop_round_started_at = ? WHERE id = ?'
+            )->execute([$reward, $swingsUsed, $roundOver ? null : $player['chop_round_started_at'], $playerId]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return [
+            'zone' => $zone,
+            'reward' => $reward,
+            'position' => round($position, 1),
+            'swingsUsed' => $swingsUsed,
+            'swingsLeft' => self::CHOP_SWINGS_PER_ROUND - $swingsUsed,
+            'roundOver' => $roundOver,
+        ];
     }
 
     /** Vor dem ersten Verein nur einfache Qualität - die Werkstatt-Upgrades kommen erst mit dem Verein. */

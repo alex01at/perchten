@@ -475,6 +475,11 @@
     });
 
     el('onboarding-screen').addEventListener('click', async (evt) => {
+        if (evt.target.closest('#chop-open-btn')) {
+            ChopMinigame.open(() => refresh());
+            return;
+        }
+
         const gatherBtn = evt.target.closest('[data-gather]');
         if (gatherBtn) {
             try {

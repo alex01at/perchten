@@ -97,10 +97,14 @@ echo "Test 2: Sammel-/Bastel-Schleife - Vereinsgründung erst mit eigener Maske+
 $blockedFound = apiCall('POST', '/api/club/found', ['name' => 'Zu früh'], $alex['token']);
 check($blockedFound['status'] === 403, 'Vereinsgründung ohne Maske+Fell abgelehnt (403)');
 
-$gatherHolz = apiCall('POST', '/api/personal/gather', ['material' => 'holz'], $alex['token']);
-check($gatherHolz['status'] === 200, 'Holz gesammelt');
-$gatherAgain = apiCall('POST', '/api/personal/gather', ['material' => 'holz'], $alex['token']);
+// Holz kommt jetzt über das Zirbenholz-Minispiel (eigener Test 9) - hier nur der einfache
+// Klick-Sammler für die übrigen drei Materialien.
+$gatherFell = apiCall('POST', '/api/personal/gather', ['material' => 'fell'], $alex['token']);
+check($gatherFell['status'] === 200, 'Fell gesammelt');
+$gatherAgain = apiCall('POST', '/api/personal/gather', ['material' => 'fell'], $alex['token']);
 check($gatherAgain['status'] === 429, 'Sammeln während Abklingzeit abgelehnt (429)');
+$gatherHolzRejected = apiCall('POST', '/api/personal/gather', ['material' => 'holz'], $alex['token']);
+check($gatherHolzRejected['status'] === 422, 'Holz per einfachem Klick-Sammler abgelehnt (422)');
 
 // Abklingzeit per DB überspringen statt in jedem Testlauf echt zu warten.
 $pdo->prepare("UPDATE players SET last_gather_at = UTC_TIMESTAMP() - INTERVAL 1 HOUR, holz = 100, fell = 100, metall = 100, pigment = 100
@@ -300,6 +304,47 @@ check((int) $winnerClub['reputation'] === 10, 'Gewinner-Verein hat die Ansehen-B
 $eventResolvedStmt = $pdo->prepare('SELECT resolved FROM events WHERE id = ?');
 $eventResolvedStmt->execute([$eventId]);
 check((int) $eventResolvedStmt->fetchColumn() === 1, 'Veranstaltung ist jetzt als aufgelöst markiert');
+
+// --- Test 9: Zirbenholz-spalten-Minispiel ---
+
+echo "Test 9: Zirbenholz-spalten-Minispiel\n";
+$holzi = registerPlayer($createdDeviceIds, 'holzi');
+
+$swingWithoutRound = apiCall('POST', '/api/personal/chop/swing', [], $holzi['token']);
+check($swingWithoutRound['status'] === 409, 'Schlag ohne aktive Runde abgelehnt (409)');
+
+$start1 = apiCall('POST', '/api/personal/chop/start', [], $holzi['token']);
+check($start1['status'] === 200, 'Runde gestartet');
+
+// Elapsed = 0 per DB erzwingen -> Pendel exakt in der Mitte -> garantiert "perfekt".
+$pdo->prepare('UPDATE players SET chop_round_started_at = ? WHERE device_id = ?')
+    ->execute([microtime(true), $holzi['deviceId']]);
+$swing1 = apiCall('POST', '/api/personal/chop/swing', [], $holzi['token']);
+check($swing1['status'] === 200 && $swing1['body']['zone'] === 'perfekt' && $swing1['body']['reward'] === 5,
+    'Schlag bei Elapsed=0 ergibt "perfekt" (+5 Holz)');
+
+// Elapsed = period/4 per DB erzwingen -> Pendel ganz am Rand (Position 100) -> "verfehlt".
+$periodQuarter = 1.6 / 4;
+$pdo->prepare('UPDATE players SET chop_round_started_at = ? WHERE device_id = ?')
+    ->execute([microtime(true) - $periodQuarter, $holzi['deviceId']]);
+$swing2 = apiCall('POST', '/api/personal/chop/swing', [], $holzi['token']);
+check($swing2['status'] === 200 && $swing2['body']['zone'] === 'verfehlt' && $swing2['body']['reward'] === 0,
+    'Schlag bei Elapsed=Periode/4 ergibt "verfehlt" (+0 Holz)');
+
+$swing3 = apiCall('POST', '/api/personal/chop/swing', [], $holzi['token']);
+check($swing3['status'] === 200 && $swing3['body']['roundOver'] === true, 'Dritter Schlag beendet die Runde');
+
+$swing4 = apiCall('POST', '/api/personal/chop/swing', [], $holzi['token']);
+check($swing4['status'] === 409, 'Vierter Schlag ohne neue Runde abgelehnt (409)');
+
+// Abklingzeit-Start per DB auf "gerade eben" setzen statt von der echten Laufzeit der
+// vorherigen curl-Aufrufe abhängig zu sein (sonst flaky, je nach Server-Last).
+$pdo->prepare('UPDATE players SET last_chop_round_at = UTC_TIMESTAMP() WHERE device_id = ?')->execute([$holzi['deviceId']]);
+$startTooSoon = apiCall('POST', '/api/personal/chop/start', [], $holzi['token']);
+check($startTooSoon['status'] === 429, 'Neue Runde während Abklingzeit abgelehnt (429)');
+
+$holziState = apiCall('GET', '/api/state', null, $holzi['token']);
+check($holziState['body']['personal']['holz'] === 5, 'Nur der perfekte Treffer wurde gutgeschrieben (5 Holz gesamt)');
 
 // --- Aufräumen -------------------------------------------------------------------------------
 
