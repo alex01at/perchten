@@ -100,9 +100,12 @@ final class GameEngine
         return (new DateTimeImmutable($mysqlDatetime, new DateTimeZone('UTC')))->getTimestamp();
     }
 
-    private static function memberCap(int $clubLevel): int
+    private static function memberCap(PDO $pdo, int $clubLevel): int
     {
-        return self::MEMBER_CAP_BASE + $clubLevel * self::MEMBER_CAP_PER_LEVEL;
+        $base = GameConfig::get($pdo, 'MEMBER_CAP_BASE', self::MEMBER_CAP_BASE);
+        $perLevel = GameConfig::get($pdo, 'MEMBER_CAP_PER_LEVEL', self::MEMBER_CAP_PER_LEVEL);
+
+        return (int) ($base + $clubLevel * $perLevel);
     }
 
     // --- Zugehörigkeit ---------------------------------------------------
@@ -149,10 +152,14 @@ final class GameEngine
         $elapsedSeconds = self::now()->getTimestamp() - self::toEpoch($club['last_tick_at']);
         if ($elapsedSeconds > 0) {
             $speed = self::gameSpeed();
-            $holz = (int) floor($elapsedSeconds * $speed * self::BASE_HOLZ_PER_HOUR / 3600);
-            $fell = (int) floor($elapsedSeconds * $speed * self::BASE_FELL_PER_HOUR / 3600);
-            $metall = (int) floor($elapsedSeconds * $speed * self::BASE_METALL_PER_HOUR / 3600);
-            $pigment = (int) floor($elapsedSeconds * $speed * self::BASE_PIGMENT_PER_HOUR / 3600);
+            $holzPerHour = GameConfig::get($pdo, 'BASE_HOLZ_PER_HOUR', self::BASE_HOLZ_PER_HOUR);
+            $fellPerHour = GameConfig::get($pdo, 'BASE_FELL_PER_HOUR', self::BASE_FELL_PER_HOUR);
+            $metallPerHour = GameConfig::get($pdo, 'BASE_METALL_PER_HOUR', self::BASE_METALL_PER_HOUR);
+            $pigmentPerHour = GameConfig::get($pdo, 'BASE_PIGMENT_PER_HOUR', self::BASE_PIGMENT_PER_HOUR);
+            $holz = (int) floor($elapsedSeconds * $speed * $holzPerHour / 3600);
+            $fell = (int) floor($elapsedSeconds * $speed * $fellPerHour / 3600);
+            $metall = (int) floor($elapsedSeconds * $speed * $metallPerHour / 3600);
+            $pigment = (int) floor($elapsedSeconds * $speed * $pigmentPerHour / 3600);
 
             $pdo->prepare(
                 'UPDATE clubs SET holz = holz + ?, fell = fell + ?, metall = metall + ?, pigment = pigment + ?,
@@ -274,7 +281,8 @@ final class GameEngine
             $stmt->execute([$playerId]);
             $player = $stmt->fetch();
 
-            $cooldown = (int) (self::GATHER_COOLDOWN_SECONDS / self::gameSpeed());
+            $cooldownSeconds = GameConfig::get($pdo, 'GATHER_COOLDOWN_SECONDS', self::GATHER_COOLDOWN_SECONDS);
+            $cooldown = (int) ($cooldownSeconds / self::gameSpeed());
             if ($player['last_gather_at'] !== null) {
                 $readyAt = self::toEpoch($player['last_gather_at']) + $cooldown;
                 if (self::now()->getTimestamp() < $readyAt) {
@@ -283,8 +291,9 @@ final class GameEngine
                 }
             }
 
+            $gatherAmount = (int) GameConfig::get($pdo, 'GATHER_AMOUNT', self::GATHER_AMOUNT);
             $pdo->prepare('UPDATE players SET last_gather_at = UTC_TIMESTAMP() WHERE id = ?')->execute([$playerId]);
-            self::creditResource($pdo, $playerId, $material, self::GATHER_AMOUNT);
+            self::creditResource($pdo, $playerId, $material, $gatherAmount);
 
             $pdo->commit();
         } catch (Throwable $e) {
@@ -297,19 +306,21 @@ final class GameEngine
         return ['status' => 'ok'];
     }
 
-    private static function chopPosition(float $elapsedSeconds): float
+    private static function chopPosition(PDO $pdo, float $elapsedSeconds): float
     {
-        return 50.0 + 50.0 * sin(2 * M_PI * $elapsedSeconds / self::CHOP_PERIOD_SECONDS);
+        $periodSeconds = GameConfig::get($pdo, 'CHOP_PERIOD_SECONDS', self::CHOP_PERIOD_SECONDS);
+
+        return 50.0 + 50.0 * sin(2 * M_PI * $elapsedSeconds / $periodSeconds);
     }
 
-    private static function chopZone(float $position): array
+    private static function chopZone(PDO $pdo, float $position): array
     {
         $dist = abs($position - 50.0);
-        if ($dist <= self::CHOP_PERFECT_HALF_WIDTH) {
-            return ['perfekt', self::CHOP_PERFECT_REWARD];
+        if ($dist <= GameConfig::get($pdo, 'CHOP_PERFECT_HALF_WIDTH', self::CHOP_PERFECT_HALF_WIDTH)) {
+            return ['perfekt', (int) GameConfig::get($pdo, 'CHOP_PERFECT_REWARD', self::CHOP_PERFECT_REWARD)];
         }
-        if ($dist <= self::CHOP_GOOD_HALF_WIDTH) {
-            return ['gut', self::CHOP_GOOD_REWARD];
+        if ($dist <= GameConfig::get($pdo, 'CHOP_GOOD_HALF_WIDTH', self::CHOP_GOOD_HALF_WIDTH)) {
+            return ['gut', (int) GameConfig::get($pdo, 'CHOP_GOOD_REWARD', self::CHOP_GOOD_REWARD)];
         }
 
         return ['verfehlt', 0];
@@ -327,7 +338,7 @@ final class GameEngine
             // KEIN (int)-Cast hier - anders als bei den anderen Cooldowns (volle Sekunden) kann
             // diese Abklingzeit bei hohem game_speed unter 1s fallen und würde sonst auf 0
             // abgerundet und komplett wirkungslos werden (beim Testen selbst gefunden).
-            $cooldown = self::CHOP_ROUND_COOLDOWN_SECONDS / self::gameSpeed();
+            $cooldown = GameConfig::get($pdo, 'CHOP_ROUND_COOLDOWN_SECONDS', self::CHOP_ROUND_COOLDOWN_SECONDS) / self::gameSpeed();
             if ($player['last_chop_round_at'] !== null) {
                 $readyAt = self::toEpoch($player['last_chop_round_at']) + $cooldown;
                 if (self::now()->getTimestamp() < $readyAt) {
@@ -352,8 +363,8 @@ final class GameEngine
         return [
             'roundStartedAt' => $startedAt,
             'serverNow' => microtime(true),
-            'periodSeconds' => self::CHOP_PERIOD_SECONDS,
-            'swingsTotal' => self::CHOP_SWINGS_PER_ROUND,
+            'periodSeconds' => GameConfig::get($pdo, 'CHOP_PERIOD_SECONDS', self::CHOP_PERIOD_SECONDS),
+            'swingsTotal' => (int) GameConfig::get($pdo, 'CHOP_SWINGS_PER_ROUND', self::CHOP_SWINGS_PER_ROUND),
         ];
     }
 
@@ -366,7 +377,8 @@ final class GameEngine
             $stmt->execute([$playerId]);
             $player = $stmt->fetch();
 
-            if ($player['chop_round_started_at'] === null || (int) $player['chop_swings_used'] >= self::CHOP_SWINGS_PER_ROUND) {
+            $swingsPerRound = (int) GameConfig::get($pdo, 'CHOP_SWINGS_PER_ROUND', self::CHOP_SWINGS_PER_ROUND);
+            if ($player['chop_round_started_at'] === null || (int) $player['chop_swings_used'] >= $swingsPerRound) {
                 $pdo->rollBack();
                 Response::error('Keine aktive Runde - erst eine neue starten', 409);
             }
@@ -380,11 +392,11 @@ final class GameEngine
                 );
                 $elapsed = $serverElapsed + $diff;
             }
-            $position = self::chopPosition($elapsed);
-            [$zone, $reward] = self::chopZone($position);
+            $position = self::chopPosition($pdo, $elapsed);
+            [$zone, $reward] = self::chopZone($pdo, $position);
 
             $swingsUsed = (int) $player['chop_swings_used'] + 1;
-            $roundOver = $swingsUsed >= self::CHOP_SWINGS_PER_ROUND;
+            $roundOver = $swingsUsed >= $swingsPerRound;
 
             $pdo->prepare(
                 'UPDATE players SET chop_swings_used = ?, chop_round_started_at = ? WHERE id = ?'
@@ -404,7 +416,7 @@ final class GameEngine
             'reward' => $reward,
             'position' => round($position, 1),
             'swingsUsed' => $swingsUsed,
-            'swingsLeft' => self::CHOP_SWINGS_PER_ROUND - $swingsUsed,
+            'swingsLeft' => $swingsPerRound - $swingsUsed,
             'roundOver' => $roundOver,
         ];
     }
@@ -419,7 +431,7 @@ final class GameEngine
             $player = $stmt->fetch();
 
             // Kein (int)-Cast - gleiche Lektion wie beim Hacken-Cooldown (siehe dort).
-            $cooldown = self::FELL_ROUND_COOLDOWN_SECONDS / self::gameSpeed();
+            $cooldown = GameConfig::get($pdo, 'FELL_ROUND_COOLDOWN_SECONDS', self::FELL_ROUND_COOLDOWN_SECONDS) / self::gameSpeed();
             if ($player['last_fell_round_at'] !== null) {
                 $readyAt = self::toEpoch($player['last_fell_round_at']) + $cooldown;
                 if (self::now()->getTimestamp() < $readyAt) {
@@ -444,14 +456,15 @@ final class GameEngine
         return [
             'roundStartedAt' => $startedAt,
             'serverNow' => microtime(true),
-            'durationSeconds' => self::FELL_ROUND_DURATION_SECONDS,
-            'spotsTotal' => self::FELL_SPOTS_PER_ROUND,
+            'durationSeconds' => GameConfig::get($pdo, 'FELL_ROUND_DURATION_SECONDS', self::FELL_ROUND_DURATION_SECONDS),
+            'spotsTotal' => (int) GameConfig::get($pdo, 'FELL_SPOTS_PER_ROUND', self::FELL_SPOTS_PER_ROUND),
         ];
     }
 
     public static function finishFellRound(PDO $pdo, int $playerId, int $spotsCleared): array
     {
-        if ($spotsCleared < 0 || $spotsCleared > self::FELL_SPOTS_PER_ROUND) {
+        $spotsPerRound = (int) GameConfig::get($pdo, 'FELL_SPOTS_PER_ROUND', self::FELL_SPOTS_PER_ROUND);
+        if ($spotsCleared < 0 || $spotsCleared > $spotsPerRound) {
             Response::error('Ungültige Anzahl gesäuberter Flecken', 422);
         }
 
@@ -467,13 +480,17 @@ final class GameEngine
                 Response::error('Keine aktive Runde - erst eine neue starten', 409);
             }
 
+            $durationSeconds = GameConfig::get($pdo, 'FELL_ROUND_DURATION_SECONDS', self::FELL_ROUND_DURATION_SECONDS);
+            $graceSeconds = GameConfig::get($pdo, 'FELL_ROUND_GRACE_SECONDS', self::FELL_ROUND_GRACE_SECONDS);
             $elapsed = microtime(true) - (float) $player['fell_round_started_at'];
-            $withinTime = $elapsed <= (self::FELL_ROUND_DURATION_SECONDS + self::FELL_ROUND_GRACE_SECONDS);
+            $withinTime = $elapsed <= ($durationSeconds + $graceSeconds);
 
-            $reward = $spotsCleared * self::FELL_PER_SPOT_REWARD;
-            $bonusApplied = $withinTime && $spotsCleared >= self::FELL_SPOTS_PER_ROUND;
+            $perSpotReward = GameConfig::get($pdo, 'FELL_PER_SPOT_REWARD', self::FELL_PER_SPOT_REWARD);
+            $bonusPercent = GameConfig::get($pdo, 'FELL_BONUS_PERCENT', self::FELL_BONUS_PERCENT);
+            $reward = (int) ($spotsCleared * $perSpotReward);
+            $bonusApplied = $withinTime && $spotsCleared >= $spotsPerRound;
             if ($bonusApplied) {
-                $reward += (int) ceil($reward * self::FELL_BONUS_PERCENT / 100);
+                $reward += (int) ceil($reward * $bonusPercent / 100);
             }
 
             $pdo->prepare('UPDATE players SET fell_round_started_at = NULL WHERE id = ?')->execute([$playerId]);
@@ -495,20 +512,21 @@ final class GameEngine
     }
 
     /** Hitze zum Zeitpunkt $now aus gespeichertem Wert + Zerfall seit $updatedAt, auf 0-100 geklemmt. */
-    private static function forgeHeatNow(float $storedHeat, float $updatedAt, float $now): float
+    private static function forgeHeatNow(PDO $pdo, float $storedHeat, float $updatedAt, float $now): float
     {
         $elapsed = max(0.0, $now - $updatedAt);
-        $decayed = $storedHeat - $elapsed * self::FORGE_DECAY_PER_SECOND;
+        $decayed = $storedHeat - $elapsed * GameConfig::get($pdo, 'FORGE_DECAY_PER_SECOND', self::FORGE_DECAY_PER_SECOND);
 
         return max(0.0, min(100.0, $decayed));
     }
 
-    private static function forgeAssertRoundActive(array $player, float $now): void
+    private static function forgeAssertRoundActive(PDO $pdo, array $player, float $now): void
     {
         if ($player['forge_round_started_at'] === null) {
             Response::error('Keine aktive Runde - erst eine neue starten', 409);
         }
-        if ($now - (float) $player['forge_round_started_at'] > self::FORGE_ROUND_SECONDS) {
+        $roundSeconds = GameConfig::get($pdo, 'FORGE_ROUND_SECONDS', self::FORGE_ROUND_SECONDS);
+        if ($now - (float) $player['forge_round_started_at'] > $roundSeconds) {
             Response::error('Runde ist bereits abgelaufen', 409);
         }
     }
@@ -523,7 +541,7 @@ final class GameEngine
             $player = $stmt->fetch();
 
             // Kein (int)-Cast - gleiche Lektion wie bei den anderen Minispiel-Cooldowns.
-            $cooldown = self::FORGE_ROUND_COOLDOWN_SECONDS / self::gameSpeed();
+            $cooldown = GameConfig::get($pdo, 'FORGE_ROUND_COOLDOWN_SECONDS', self::FORGE_ROUND_COOLDOWN_SECONDS) / self::gameSpeed();
             if ($player['last_forge_round_at'] !== null) {
                 $readyAt = self::toEpoch($player['last_forge_round_at']) + $cooldown;
                 if (self::now()->getTimestamp() < $readyAt) {
@@ -549,14 +567,14 @@ final class GameEngine
         return [
             'roundStartedAt' => $startedAt,
             'serverNow' => microtime(true),
-            'durationSeconds' => self::FORGE_ROUND_SECONDS,
-            'decayPerSecond' => self::FORGE_DECAY_PER_SECOND,
-            'bellowsBoost' => self::FORGE_BELLOWS_BOOST,
-            'optimalMin' => self::FORGE_OPTIMAL_MIN,
-            'optimalMax' => self::FORGE_OPTIMAL_MAX,
-            'coldThreshold' => self::FORGE_COLD_THRESHOLD,
-            'overheatThreshold' => self::FORGE_OVERHEAT_THRESHOLD,
-            'targetMetall' => self::FORGE_TARGET_METALL,
+            'durationSeconds' => GameConfig::get($pdo, 'FORGE_ROUND_SECONDS', self::FORGE_ROUND_SECONDS),
+            'decayPerSecond' => GameConfig::get($pdo, 'FORGE_DECAY_PER_SECOND', self::FORGE_DECAY_PER_SECOND),
+            'bellowsBoost' => GameConfig::get($pdo, 'FORGE_BELLOWS_BOOST', self::FORGE_BELLOWS_BOOST),
+            'optimalMin' => GameConfig::get($pdo, 'FORGE_OPTIMAL_MIN', self::FORGE_OPTIMAL_MIN),
+            'optimalMax' => GameConfig::get($pdo, 'FORGE_OPTIMAL_MAX', self::FORGE_OPTIMAL_MAX),
+            'coldThreshold' => GameConfig::get($pdo, 'FORGE_COLD_THRESHOLD', self::FORGE_COLD_THRESHOLD),
+            'overheatThreshold' => GameConfig::get($pdo, 'FORGE_OVERHEAT_THRESHOLD', self::FORGE_OVERHEAT_THRESHOLD),
+            'targetMetall' => (int) GameConfig::get($pdo, 'FORGE_TARGET_METALL', self::FORGE_TARGET_METALL),
         ];
     }
 
@@ -570,10 +588,10 @@ final class GameEngine
             $player = $stmt->fetch();
 
             $now = microtime(true);
-            self::forgeAssertRoundActive($player, $now);
+            self::forgeAssertRoundActive($pdo, $player, $now);
 
-            $heat = self::forgeHeatNow((float) $player['forge_heat'], (float) $player['forge_heat_updated_at'], $now);
-            $heat = min(100.0, $heat + self::FORGE_BELLOWS_BOOST);
+            $heat = self::forgeHeatNow($pdo, (float) $player['forge_heat'], (float) $player['forge_heat_updated_at'], $now);
+            $heat = min(100.0, $heat + GameConfig::get($pdo, 'FORGE_BELLOWS_BOOST', self::FORGE_BELLOWS_BOOST));
 
             $pdo->prepare('UPDATE players SET forge_heat = ?, forge_heat_updated_at = ? WHERE id = ?')
                 ->execute([$heat, $now, $playerId]);
@@ -599,27 +617,34 @@ final class GameEngine
             $player = $stmt->fetch();
 
             $now = microtime(true);
-            self::forgeAssertRoundActive($player, $now);
+            self::forgeAssertRoundActive($pdo, $player, $now);
 
-            $heat = self::forgeHeatNow((float) $player['forge_heat'], (float) $player['forge_heat_updated_at'], $now);
+            $heat = self::forgeHeatNow($pdo, (float) $player['forge_heat'], (float) $player['forge_heat_updated_at'], $now);
 
-            if ($heat >= self::FORGE_OPTIMAL_MIN && $heat <= self::FORGE_OPTIMAL_MAX) {
+            $optimalMin = GameConfig::get($pdo, 'FORGE_OPTIMAL_MIN', self::FORGE_OPTIMAL_MIN);
+            $optimalMax = GameConfig::get($pdo, 'FORGE_OPTIMAL_MAX', self::FORGE_OPTIMAL_MAX);
+            $coldThreshold = GameConfig::get($pdo, 'FORGE_COLD_THRESHOLD', self::FORGE_COLD_THRESHOLD);
+            $overheatThreshold = GameConfig::get($pdo, 'FORGE_OVERHEAT_THRESHOLD', self::FORGE_OVERHEAT_THRESHOLD);
+
+            if ($heat >= $optimalMin && $heat <= $optimalMax) {
                 $zone = 'gut';
-                $reward = self::FORGE_HIT_REWARD_GOOD;
-            } elseif ($heat < self::FORGE_COLD_THRESHOLD) {
+                $reward = (int) GameConfig::get($pdo, 'FORGE_HIT_REWARD_GOOD', self::FORGE_HIT_REWARD_GOOD);
+            } elseif ($heat < $coldThreshold) {
                 $zone = 'zu_kalt';
                 $reward = 0;
-            } elseif ($heat > self::FORGE_OVERHEAT_THRESHOLD) {
+            } elseif ($heat > $overheatThreshold) {
                 $zone = 'zu_heiss';
                 $reward = 0;
             } else {
                 $zone = 'mittel';
-                $reward = self::FORGE_HIT_REWARD_OK;
+                $reward = (int) GameConfig::get($pdo, 'FORGE_HIT_REWARD_OK', self::FORGE_HIT_REWARD_OK);
             }
 
+            $targetMetall = (int) GameConfig::get($pdo, 'FORGE_TARGET_METALL', self::FORGE_TARGET_METALL);
+            $roundSeconds = GameConfig::get($pdo, 'FORGE_ROUND_SECONDS', self::FORGE_ROUND_SECONDS);
             $progress = (int) $player['forge_progress_metall'] + $reward;
             $elapsedAfterHit = $now - (float) $player['forge_round_started_at'];
-            $roundOver = $progress >= self::FORGE_TARGET_METALL || $elapsedAfterHit >= self::FORGE_ROUND_SECONDS;
+            $roundOver = $progress >= $targetMetall || $elapsedAfterHit >= $roundSeconds;
 
             $pdo->prepare(
                 'UPDATE players SET forge_heat = ?, forge_heat_updated_at = ?,
@@ -644,7 +669,7 @@ final class GameEngine
             'reward' => $reward,
             'heat' => round($heat, 1),
             'progressMetall' => $progress,
-            'targetMetall' => self::FORGE_TARGET_METALL,
+            'targetMetall' => $targetMetall,
             'roundOver' => $roundOver,
         ];
     }
@@ -835,7 +860,7 @@ final class GameEngine
             if ($accept) {
                 $countStmt = $pdo->prepare('SELECT COUNT(*) FROM club_members WHERE club_id = ?');
                 $countStmt->execute([$club['id']]);
-                if ((int) $countStmt->fetchColumn() >= self::memberCap((int) $club['level'])) {
+                if ((int) $countStmt->fetchColumn() >= self::memberCap($pdo, (int) $club['level'])) {
                     $pdo->rollBack();
                     Response::error('Verein hat keine freien Mitgliedsplätze mehr', 409);
                 }
@@ -1001,7 +1026,7 @@ final class GameEngine
             }
 
             $targetLevel = (int) $member['level'] + 1;
-            $cost = $targetLevel * self::TRAINING_CREDITS_PER_LEVEL;
+            $cost = (int) ($targetLevel * GameConfig::get($pdo, 'TRAINING_CREDITS_PER_LEVEL', self::TRAINING_CREDITS_PER_LEVEL));
 
             $club = self::advanceClub($pdo, $club);
             if ($club['credits'] < $cost) {
@@ -1012,7 +1037,7 @@ final class GameEngine
             $pdo->prepare('UPDATE clubs SET credits = credits - ? WHERE id = ?')->execute([$cost, $club['id']]);
             $pdo->prepare("UPDATE club_members SET status = 'training' WHERE id = ?")->execute([$memberId]);
 
-            $durationSeconds = (int) (self::TRAINING_SECONDS_PER_LEVEL / self::gameSpeed());
+            $durationSeconds = (int) (GameConfig::get($pdo, 'TRAINING_SECONDS_PER_LEVEL', self::TRAINING_SECONDS_PER_LEVEL) / self::gameSpeed());
             $start = self::now();
             $finish = $start->modify("+{$durationSeconds} seconds");
 
@@ -1222,7 +1247,7 @@ final class GameEngine
             'level' => (int) $c['level'],
             'reputation' => (int) $c['reputation'],
             'memberCount' => (int) $c['member_count'],
-            'memberCap' => self::memberCap((int) $c['level']),
+            'memberCap' => self::memberCap($pdo, (int) $c['level']),
         ], $stmt->fetchAll())];
     }
 
@@ -1286,7 +1311,7 @@ final class GameEngine
         );
         $equipmentStmt->execute([$playerId]);
 
-        $cooldown = (int) (self::GATHER_COOLDOWN_SECONDS / self::gameSpeed());
+        $cooldown = (int) (GameConfig::get($pdo, 'GATHER_COOLDOWN_SECONDS', self::GATHER_COOLDOWN_SECONDS) / self::gameSpeed());
         $readyAt = $playerRow['last_gather_at'] !== null
             ? self::toEpoch($playerRow['last_gather_at']) + $cooldown
             : 0;
@@ -1334,7 +1359,7 @@ final class GameEngine
             'id' => (int) $club['id'],
             'name' => $club['name'],
             'level' => (int) $club['level'],
-            'memberCap' => self::memberCap((int) $club['level']),
+            'memberCap' => self::memberCap($pdo, (int) $club['level']),
             'workshopLevel' => (int) $club['workshop_level'],
             'reputation' => (int) $club['reputation'],
             'credits' => (int) $club['credits'],

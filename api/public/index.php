@@ -18,12 +18,16 @@ require __DIR__ . '/../src/Database.php';
 require __DIR__ . '/../src/Response.php';
 require __DIR__ . '/../src/Router.php';
 require __DIR__ . '/../src/Auth.php';
+require __DIR__ . '/../src/AdminAuth.php';
+require __DIR__ . '/../src/GameConfig.php';
 require __DIR__ . '/../src/GameEngine.php';
+require __DIR__ . '/../src/Admin.php';
 
 $pdo = Database::connection();
 $router = new Router();
 
 $requirePlayer = fn (): array => Auth::requirePlayer($pdo);
+$requireAdmin = function () use ($pdo): void { AdminAuth::requireAdmin($pdo); };
 
 $router->post('/api/register', function (array $body) use ($pdo) {
     $deviceId = (string) ($body['deviceId'] ?? '');
@@ -131,6 +135,65 @@ $router->post('/api/events/apply', function (array $body) use ($pdo, $requirePla
     $player = $requirePlayer();
     $eventId = (int) ($body['eventId'] ?? 0);
     Response::json(GameEngine::applyToEvent($pdo, (int) $player['id'], $eventId));
+});
+
+// --- Admin-Panel (www/admin.html) - eigene Auth, siehe AdminAuth.php -------------------------
+
+$router->post('/api/admin/login', function (array $body) use ($pdo) {
+    $password = (string) ($body['password'] ?? '');
+    Response::json(AdminAuth::login($pdo, $password));
+});
+
+$router->get('/api/admin/players', function () use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(Admin::listPlayers($pdo));
+});
+
+$router->post('/api/admin/players/update', function (array $body) use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    $playerId = (int) ($body['playerId'] ?? 0);
+    Response::json(Admin::updatePlayerResources($pdo, $playerId, $body));
+});
+
+$router->post('/api/admin/players/delete', function (array $body) use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    $playerId = (int) ($body['playerId'] ?? 0);
+    Response::json(Admin::deletePlayer($pdo, $playerId));
+});
+
+$router->get('/api/admin/clubs', function () use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(Admin::listClubs($pdo));
+});
+
+$router->post('/api/admin/clubs/update', function (array $body) use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    $clubId = (int) ($body['clubId'] ?? 0);
+    Response::json(Admin::updateClubResources($pdo, $clubId, $body));
+});
+
+$router->get('/api/admin/equipment-catalog', function () use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(Admin::listEquipmentCatalog($pdo));
+});
+
+$router->post('/api/admin/equipment-catalog/update', function (array $body) use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    $levelId = (int) ($body['levelId'] ?? 0);
+    Response::json(Admin::updateEquipmentLevel($pdo, $levelId, $body));
+});
+
+$router->get('/api/admin/config', function () use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(['config' => GameConfig::listAll($pdo)]);
+});
+
+$router->post('/api/admin/config/update', function (array $body) use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    $key = (string) ($body['key'] ?? '');
+    $value = (float) ($body['value'] ?? 0);
+    GameConfig::update($pdo, $key, $value);
+    Response::json(['status' => 'ok']);
 });
 
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);

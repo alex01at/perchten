@@ -1,0 +1,360 @@
+// Admin-Panel - komplett eigenständig von app.js/api.js (eigener Token, eigene Session,
+// keine Vermischung mit dem Spieler-Login). Token liegt in sessionStorage statt localStorage -
+// bewusst: ein Admin-Tab soll sich nicht "von selbst" über Tage offen halten.
+(() => {
+    const TOKEN_KEY = 'perchten_admin_token';
+    const el = id => document.getElementById(id);
+
+    function apiBase() {
+        return (window.PERCHTEN_CONFIG && window.PERCHTEN_CONFIG.API_BASE_URL) || '/api';
+    }
+
+    function getToken() {
+        return sessionStorage.getItem(TOKEN_KEY);
+    }
+
+    function setToken(token) {
+        sessionStorage.setItem(TOKEN_KEY, token);
+    }
+
+    function clearToken() {
+        sessionStorage.removeItem(TOKEN_KEY);
+    }
+
+    async function adminFetch(path, options = {}) {
+        const headers = { 'Content-Type': 'application/json' };
+        const token = getToken();
+        if (token) headers['Authorization'] = 'Bearer ' + token;
+
+        let res;
+        try {
+            res = await fetch(apiBase() + path, {
+                method: options.method || 'GET',
+                headers,
+                body: options.body ? JSON.stringify(options.body) : undefined,
+            });
+        } catch (e) {
+            throw new Error('Netzwerkfehler - ist der API-Server erreichbar?');
+        }
+
+        const data = await res.json().catch(() => null);
+
+        if (res.status === 401) {
+            clearToken();
+            showLogin();
+            throw new Error('Sitzung abgelaufen - bitte neu anmelden');
+        }
+        if (!res.ok) {
+            throw new Error((data && data.error) || 'Fehler');
+        }
+        return data;
+    }
+
+    function showToast(message) {
+        const toast = el('admin-toast');
+        toast.textContent = message;
+        toast.classList.add('visible');
+        setTimeout(() => toast.classList.remove('visible'), 2200);
+    }
+
+    function showLogin() {
+        el('admin-login-screen').classList.remove('hidden');
+        el('admin-main-screen').classList.add('hidden');
+    }
+
+    function showMain() {
+        el('admin-login-screen').classList.add('hidden');
+        el('admin-main-screen').classList.remove('hidden');
+        switchTab('players');
+    }
+
+    function switchTab(tab) {
+        document.querySelectorAll('.admin-tab-panel').forEach(p => p.classList.remove('active'));
+        document.querySelectorAll('.admin-nav .nav-btn').forEach(b => b.classList.remove('active'));
+        el('admin-tab-' + tab).classList.add('active');
+        document.querySelector(`.admin-nav [data-admin-tab="${tab}"]`).classList.add('active');
+
+        if (tab === 'players') loadPlayers();
+        if (tab === 'clubs') loadClubs();
+        if (tab === 'catalog') loadCatalog();
+        if (tab === 'config') loadConfig();
+    }
+
+    function escapeHtml(str) {
+        const div = document.createElement('div');
+        div.textContent = str == null ? '' : String(str);
+        return div.innerHTML;
+    }
+
+    // --- Spieler -------------------------------------------------------------
+
+    async function loadPlayers() {
+        const panel = el('admin-tab-players');
+        panel.innerHTML = '<p class="hint">Lädt…</p>';
+        let data;
+        try {
+            data = await adminFetch('/admin/players');
+        } catch (e) {
+            panel.innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`;
+            return;
+        }
+
+        let html = '<div class="admin-table-wrap"><table class="admin-table"><thead><tr>' +
+            '<th>ID</th><th>Name</th><th>Geschlecht</th><th>Verein</th>' +
+            '<th>Holz</th><th>Fell</th><th>Metall</th><th>Pigment</th><th></th><th></th>' +
+            '</tr></thead><tbody>';
+
+        data.players.forEach(p => {
+            html += `
+                <tr data-player-id="${p.id}">
+                    <td>${p.id}</td>
+                    <td class="admin-name-cell">${escapeHtml(p.username)}</td>
+                    <td>${escapeHtml(p.gender)}</td>
+                    <td>${escapeHtml(p.club || '–')}</td>
+                    <td><input type="number" min="0" data-field="holz" value="${p.holz}"></td>
+                    <td><input type="number" min="0" data-field="fell" value="${p.fell}"></td>
+                    <td><input type="number" min="0" data-field="metall" value="${p.metall}"></td>
+                    <td><input type="number" min="0" data-field="pigment" value="${p.pigment}"></td>
+                    <td><button class="btn primary admin-save-btn" data-save-player="${p.id}">Speichern</button></td>
+                    <td><button class="btn danger admin-danger-btn" data-delete-player="${p.id}">Löschen</button></td>
+                </tr>
+            `;
+        });
+        html += '</tbody></table></div>';
+        panel.innerHTML = html;
+    }
+
+    async function savePlayer(playerId, row) {
+        const fields = {};
+        row.querySelectorAll('[data-field]').forEach(input => {
+            fields[input.dataset.field] = parseInt(input.value, 10) || 0;
+        });
+        try {
+            await adminFetch('/admin/players/update', { method: 'POST', body: { playerId, ...fields } });
+            showToast('Gespeichert');
+        } catch (e) {
+            showToast(e.message);
+        }
+    }
+
+    async function deletePlayer(playerId) {
+        if (!confirm('Diesen Spieler wirklich unwiderruflich löschen (inkl. Verein, falls Obmann)?')) return;
+        try {
+            await adminFetch('/admin/players/delete', { method: 'POST', body: { playerId } });
+            showToast('Gelöscht');
+            loadPlayers();
+        } catch (e) {
+            showToast(e.message);
+        }
+    }
+
+    // --- Vereine ---------------------------------------------------------------
+
+    async function loadClubs() {
+        const panel = el('admin-tab-clubs');
+        panel.innerHTML = '<p class="hint">Lädt…</p>';
+        let data;
+        try {
+            data = await adminFetch('/admin/clubs');
+        } catch (e) {
+            panel.innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`;
+            return;
+        }
+
+        let html = '<div class="admin-table-wrap"><table class="admin-table"><thead><tr>' +
+            '<th>ID</th><th>Name</th><th>Obmann</th><th>Level</th><th>Mitglieder</th>' +
+            '<th>Holz</th><th>Fell</th><th>Metall</th><th>Pigment</th><th>Kasse</th><th>Ansehen</th><th></th>' +
+            '</tr></thead><tbody>';
+
+        data.clubs.forEach(c => {
+            html += `
+                <tr data-club-id="${c.id}">
+                    <td>${c.id}</td>
+                    <td class="admin-name-cell">${escapeHtml(c.name)}</td>
+                    <td>${escapeHtml(c.obmannUsername)}</td>
+                    <td>${c.level}</td>
+                    <td>${c.memberCount}</td>
+                    <td><input type="number" min="0" data-field="holz" value="${c.holz}"></td>
+                    <td><input type="number" min="0" data-field="fell" value="${c.fell}"></td>
+                    <td><input type="number" min="0" data-field="metall" value="${c.metall}"></td>
+                    <td><input type="number" min="0" data-field="pigment" value="${c.pigment}"></td>
+                    <td><input type="number" min="0" data-field="credits" value="${c.credits}"></td>
+                    <td><input type="number" min="0" data-field="reputation" value="${c.reputation}"></td>
+                    <td><button class="btn primary admin-save-btn" data-save-club="${c.id}">Speichern</button></td>
+                </tr>
+            `;
+        });
+        html += '</tbody></table></div>';
+        panel.innerHTML = html;
+    }
+
+    async function saveClub(clubId, row) {
+        const fields = {};
+        row.querySelectorAll('[data-field]').forEach(input => {
+            fields[input.dataset.field] = parseInt(input.value, 10) || 0;
+        });
+        try {
+            await adminFetch('/admin/clubs/update', { method: 'POST', body: { clubId, ...fields } });
+            showToast('Gespeichert');
+        } catch (e) {
+            showToast(e.message);
+        }
+    }
+
+    // --- Ausrüstungskatalog ------------------------------------------------------
+
+    async function loadCatalog() {
+        const panel = el('admin-tab-catalog');
+        panel.innerHTML = '<p class="hint">Lädt…</p>';
+        let data;
+        try {
+            data = await adminFetch('/admin/equipment-catalog');
+        } catch (e) {
+            panel.innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`;
+            return;
+        }
+
+        let html = '<div class="admin-table-wrap"><table class="admin-table"><thead><tr>' +
+            '<th>Name</th><th>Art</th><th>Qualität</th><th>Holz</th><th>Fell</th><th>Metall</th>' +
+            '<th>Pigment</th><th>Craft-Sek.</th><th>Leistungswert</th><th></th>' +
+            '</tr></thead><tbody>';
+
+        data.equipmentCatalog.forEach(e => {
+            html += `
+                <tr data-level-id="${e.levelId}">
+                    <td class="admin-name-cell">${escapeHtml(e.name)}</td>
+                    <td>${escapeHtml(e.kind)}</td>
+                    <td>${e.qualityLevel}</td>
+                    <td><input type="number" min="0" data-field="costHolz" value="${e.costHolz}"></td>
+                    <td><input type="number" min="0" data-field="costFell" value="${e.costFell}"></td>
+                    <td><input type="number" min="0" data-field="costMetall" value="${e.costMetall}"></td>
+                    <td><input type="number" min="0" data-field="costPigment" value="${e.costPigment}"></td>
+                    <td><input type="number" min="0" data-field="craftSeconds" value="${e.craftSeconds}"></td>
+                    <td><input type="number" min="0" data-field="performanceValue" value="${e.performanceValue}"></td>
+                    <td><button class="btn primary admin-save-btn" data-save-level="${e.levelId}">Speichern</button></td>
+                </tr>
+            `;
+        });
+        html += '</tbody></table></div>';
+        panel.innerHTML = html;
+    }
+
+    async function saveLevel(levelId, row) {
+        const fields = {};
+        row.querySelectorAll('[data-field]').forEach(input => {
+            fields[input.dataset.field] = parseInt(input.value, 10) || 0;
+        });
+        try {
+            await adminFetch('/admin/equipment-catalog/update', { method: 'POST', body: { levelId, ...fields } });
+            showToast('Gespeichert');
+        } catch (e) {
+            showToast(e.message);
+        }
+    }
+
+    // --- Spielbalance (game_config) ----------------------------------------------
+
+    async function loadConfig() {
+        const panel = el('admin-tab-config');
+        panel.innerHTML = '<p class="hint">Lädt…</p>';
+        let data;
+        try {
+            data = await adminFetch('/admin/config');
+        } catch (e) {
+            panel.innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`;
+            return;
+        }
+
+        const byCategory = {};
+        data.config.forEach(c => {
+            byCategory[c.category] = byCategory[c.category] || [];
+            byCategory[c.category].push(c);
+        });
+
+        let html = '';
+        Object.entries(byCategory).forEach(([category, rows]) => {
+            html += `<h3 class="admin-category-heading">${escapeHtml(category)}</h3>`;
+            html += '<div class="admin-table-wrap"><table class="admin-table"><thead><tr>' +
+                '<th>Key</th><th>Wert</th><th>Beschreibung</th><th></th></tr></thead><tbody>';
+            rows.forEach(c => {
+                html += `
+                    <tr data-config-key="${escapeHtml(c.key)}">
+                        <td>${escapeHtml(c.key)}</td>
+                        <td><input type="number" step="any" data-field="value" value="${c.value}"></td>
+                        <td class="admin-config-desc">${escapeHtml(c.description)}</td>
+                        <td><button class="btn primary admin-save-btn" data-save-config="${escapeHtml(c.key)}">Speichern</button></td>
+                    </tr>
+                `;
+            });
+            html += '</tbody></table></div>';
+        });
+        panel.innerHTML = html;
+    }
+
+    async function saveConfig(key, row) {
+        const value = parseFloat(row.querySelector('[data-field="value"]').value);
+        try {
+            await adminFetch('/admin/config/update', { method: 'POST', body: { key, value } });
+            showToast('Gespeichert');
+        } catch (e) {
+            showToast(e.message);
+        }
+    }
+
+    // --- Events --------------------------------------------------------------
+
+    el('admin-login-submit').addEventListener('click', async () => {
+        const password = el('admin-password').value;
+        el('admin-login-error').textContent = '';
+        try {
+            const data = await adminFetch('/admin/login', { method: 'POST', body: { password } });
+            setToken(data.token);
+            el('admin-password').value = '';
+            showMain();
+        } catch (e) {
+            el('admin-login-error').textContent = e.message;
+        }
+    });
+
+    el('admin-password').addEventListener('keydown', evt => {
+        if (evt.key === 'Enter') el('admin-login-submit').click();
+    });
+
+    el('admin-logout-btn').addEventListener('click', () => {
+        clearToken();
+        showLogin();
+    });
+
+    document.querySelectorAll('.admin-nav [data-admin-tab]').forEach(btn => {
+        btn.addEventListener('click', () => switchTab(btn.dataset.adminTab));
+    });
+
+    el('admin-tab-players').addEventListener('click', evt => {
+        const saveBtn = evt.target.closest('[data-save-player]');
+        if (saveBtn) savePlayer(parseInt(saveBtn.dataset.savePlayer, 10), saveBtn.closest('tr'));
+
+        const deleteBtn = evt.target.closest('[data-delete-player]');
+        if (deleteBtn) deletePlayer(parseInt(deleteBtn.dataset.deletePlayer, 10));
+    });
+
+    el('admin-tab-clubs').addEventListener('click', evt => {
+        const saveBtn = evt.target.closest('[data-save-club]');
+        if (saveBtn) saveClub(parseInt(saveBtn.dataset.saveClub, 10), saveBtn.closest('tr'));
+    });
+
+    el('admin-tab-catalog').addEventListener('click', evt => {
+        const saveBtn = evt.target.closest('[data-save-level]');
+        if (saveBtn) saveLevel(parseInt(saveBtn.dataset.saveLevel, 10), saveBtn.closest('tr'));
+    });
+
+    el('admin-tab-config').addEventListener('click', evt => {
+        const saveBtn = evt.target.closest('[data-save-config]');
+        if (saveBtn) saveConfig(saveBtn.dataset.saveConfig, saveBtn.closest('tr'));
+    });
+
+    if (getToken()) {
+        showMain();
+    } else {
+        showLogin();
+    }
+})();

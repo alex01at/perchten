@@ -15,6 +15,7 @@ declare(strict_types=1);
 require __DIR__ . '/../src/Database.php';
 
 const BASE_URL = 'http://127.0.0.1:8199';
+$ADMIN_PASSWORD = (require __DIR__ . '/../config/config.php')['app']['admin_password'];
 
 $pdo = Database::connection();
 $createdDeviceIds = [];
@@ -542,6 +543,93 @@ check($stateAfter['body']['club']['pigment'] === $clubBefore['pigment'] + 5,
 check($stateAfter['body']['club']['metall'] === $clubBefore['metall'] + 3,
     'Vereins-Metall um die Hammerschlag-Belohnung (3) gestiegen');
 
+// --- Test 13: Admin-Panel ---
+
+echo "Test 13: Admin-Panel\n";
+
+$loginWrong = apiCall('POST', '/api/admin/login', ['password' => 'ganz-sicher-falsch']);
+check($loginWrong['status'] === 401, 'Admin-Login mit falschem Passwort abgelehnt (401)');
+
+$loginOk = apiCall('POST', '/api/admin/login', ['password' => $ADMIN_PASSWORD]);
+check($loginOk['status'] === 200 && !empty($loginOk['body']['token']), 'Admin-Login mit korrektem Passwort liefert Token');
+$adminToken = $loginOk['body']['token'];
+
+$playersNoAuth = apiCall('GET', '/api/admin/players');
+check($playersNoAuth['status'] === 401, 'Admin-Endpunkt ohne Token abgelehnt (401)');
+
+$adminAlex = registerPlayer($createdDeviceIds, 'adminalex');
+$playersList = apiCall('GET', '/api/admin/players', null, $adminToken);
+check($playersList['status'] === 200 && is_array($playersList['body']['players']), 'Admin: Spielerliste abrufbar');
+
+$stmt = $pdo->prepare('SELECT id FROM players WHERE device_id = ?');
+$stmt->execute([$adminAlex['deviceId']]);
+$adminAlexId = (int) $stmt->fetchColumn();
+
+$updatePlayer = apiCall('POST', '/api/admin/players/update', ['playerId' => $adminAlexId, 'holz' => 77], $adminToken);
+check($updatePlayer['status'] === 200, 'Admin: Spieler-Rohstoff aktualisiert');
+$checkPlayerStmt = $pdo->prepare('SELECT holz FROM players WHERE id = ?');
+$checkPlayerStmt->execute([$adminAlexId]);
+check((int) $checkPlayerStmt->fetchColumn() === 77, 'Admin-Update des Spieler-Holz tatsächlich in der DB angekommen');
+
+$clubsList = apiCall('GET', '/api/admin/clubs', null, $adminToken);
+check($clubsList['status'] === 200 && is_array($clubsList['body']['clubs']), 'Admin: Vereinsliste abrufbar');
+
+// WICHTIG: einen EIGENS für diesen Test gegründeten Verein verwenden, NIEMALS irgendeinen
+// Verein aus der Gesamtliste (clubsList[0] wäre u.U. ein echter, bereits bestehender Verein des
+// Nutzers aus der laufenden Dev-DB, nicht nur Testdaten dieses Laufs - genau dieser Fehler ist
+// einmal passiert und hat den Kassenstand eines echten Vereins überschrieben, siehe
+// Projekt-Memory).
+$adminClubOwner = registerPlayer($createdDeviceIds, 'adminclub');
+giveStarterGear($pdo, $adminClubOwner['deviceId']);
+apiCall('POST', '/api/club/found', ['name' => 'Admin-Test-Verein'], $adminClubOwner['token']);
+$adminClubIdStmt = $pdo->prepare('SELECT id FROM clubs WHERE obmann_player_id = (SELECT id FROM players WHERE device_id = ?)');
+$adminClubIdStmt->execute([$adminClubOwner['deviceId']]);
+$adminClubId = (int) $adminClubIdStmt->fetchColumn();
+
+$updateClub = apiCall('POST', '/api/admin/clubs/update', ['clubId' => $adminClubId, 'credits' => 4321], $adminToken);
+check($updateClub['status'] === 200, 'Admin: Vereins-Kasse aktualisiert');
+$checkClubStmt = $pdo->prepare('SELECT credits FROM clubs WHERE id = ?');
+$checkClubStmt->execute([$adminClubId]);
+check((int) $checkClubStmt->fetchColumn() === 4321, 'Admin-Update der Vereinskasse tatsächlich in der DB angekommen');
+
+$catalogList = apiCall('GET', '/api/admin/equipment-catalog', null, $adminToken);
+check($catalogList['status'] === 200 && isset($catalogList['body']['equipmentCatalog'][0]['levelId']),
+    'Admin: Ausrüstungskatalog abrufbar (mit levelId)');
+$firstLevelId = $catalogList['body']['equipmentCatalog'][0]['levelId'];
+$originalCostHolz = $catalogList['body']['equipmentCatalog'][0]['costHolz'];
+
+$updateCatalog = apiCall('POST', '/api/admin/equipment-catalog/update', ['levelId' => $firstLevelId, 'costHolz' => 999], $adminToken);
+check($updateCatalog['status'] === 200, 'Admin: Katalog-Preis aktualisiert');
+$checkCatalogStmt = $pdo->prepare('SELECT cost_holz FROM equipment_levels WHERE id = ?');
+$checkCatalogStmt->execute([$firstLevelId]);
+check((int) $checkCatalogStmt->fetchColumn() === 999, 'Admin-Update des Katalog-Preises tatsächlich in der DB angekommen');
+// Zurücksetzen, damit der Katalog für spätere Testläufe/die Dev-Session unverändert bleibt.
+$pdo->prepare('UPDATE equipment_levels SET cost_holz = ? WHERE id = ?')->execute([$originalCostHolz, $firstLevelId]);
+
+$configList = apiCall('GET', '/api/admin/config', null, $adminToken);
+check($configList['status'] === 200 && count($configList['body']['config']) > 20,
+    'Admin: Config-Werte abrufbar (alle Minispiel-/Balance-Konstanten gelistet)');
+
+$updateConfigWrongKey = apiCall('POST', '/api/admin/config/update', ['key' => 'GIBT_ES_NICHT', 'value' => 1], $adminToken);
+check($updateConfigWrongKey['status'] === 404, 'Admin: unbekannter Config-Key abgelehnt (404)');
+
+// Config-Änderung wirkt sich TATSÄCHLICH auf die Spiellogik aus, nicht nur auf die DB-Zeile -
+// FORGE_TARGET_METALL von 30 auf 2 setzen, ein einzelner guter Treffer muss die Runde dann
+// sofort beenden.
+$updateConfig = apiCall('POST', '/api/admin/config/update', ['key' => 'FORGE_TARGET_METALL', 'value' => 2], $adminToken);
+check($updateConfig['status'] === 200, 'Admin: Config-Wert aktualisiert');
+
+$configSchmid = registerPlayer($createdDeviceIds, 'configschmid');
+apiCall('POST', '/api/personal/forge/start', [], $configSchmid['token']);
+$pdo->prepare('UPDATE players SET forge_heat = 75, forge_heat_updated_at = ? WHERE device_id = ?')
+    ->execute([microtime(true), $configSchmid['deviceId']]);
+$configHammer = apiCall('POST', '/api/personal/forge/hammer', [], $configSchmid['token']);
+check($configHammer['status'] === 200 && $configHammer['body']['targetMetall'] === 2 && $configHammer['body']['roundOver'] === true,
+    'Geänderter Config-Wert (FORGE_TARGET_METALL=2) wirkt sich sofort auf die Spiellogik aus');
+
+// Zurücksetzen, damit die Dev-Session/spätere Testläufe mit dem Standardwert weiterlaufen.
+apiCall('POST', '/api/admin/config/update', ['key' => 'FORGE_TARGET_METALL', 'value' => 30], $adminToken);
+
 // --- Aufräumen -------------------------------------------------------------------------------
 
 if ($createdDeviceIds !== []) {
@@ -560,6 +648,9 @@ if ($createdDeviceIds !== []) {
     }
 }
 $pdo->prepare('DELETE FROM events WHERE id = ?')->execute([$eventId]);
+// Admin-Tokens aus Test 13 räumen sich nicht von selbst auf (kein FK zu Testspielern) - alle
+// aus diesem Lauf erzeugten Tokens einfach komplett leeren, unkritisch in der Dev-DB.
+$pdo->exec('DELETE FROM admin_tokens');
 
 echo "\n" . ($failures === 0 ? "Alle Tests bestanden.\n" : "{$failures} Test(s) fehlgeschlagen.\n");
 exit($failures === 0 ? 0 : 1);

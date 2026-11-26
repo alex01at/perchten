@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Perchten – Admin</title>
+<link rel="stylesheet" href="css/main.css">
+<link rel="stylesheet" href="css/admin.css">
+</head>
+<body>
+<div id="admin-app">
+
+    <div id="admin-login-screen">
+        <h1>Perchten Admin</h1>
+        <input id="admin-password" type="password" placeholder="Admin-Passwort">
+        <button class="btn primary" id="admin-login-submit">Anmelden</button>
+        <p class="error-text" id="admin-login-error"></p>
+    </div>
+
+    <div id="admin-main-screen" class="hidden">
+        <header class="admin-header">
+            <h1>Perchten Admin</h1>
+            <button class="btn" id="admin-logout-btn">Abmelden</button>
+        </header>
+
+        <nav class="admin-nav">
+            <button class="nav-btn active" data-admin-tab="players">Spieler</button>
+            <button class="nav-btn" data-admin-tab="clubs">Vereine</button>
+            <button class="nav-btn" data-admin-tab="catalog">Ausrüstungskatalog</button>
+            <button class="nav-btn" data-admin-tab="config">Spielbalance</button>
+        </nav>
+
+        <section class="admin-tab-panel active" id="admin-tab-players"></section>
+        <section class="admin-tab-panel" id="admin-tab-clubs"></section>
+        <section class="admin-tab-panel" id="admin-tab-catalog"></section>
+        <section class="admin-tab-panel" id="admin-tab-config"></section>
+    </div>
+
+    <div id="admin-toast" class="toast"></div>
+</div>
+
+<script src="config.js"></script>
+<script src="js/admin.js"></script>
+</body>
+</html>

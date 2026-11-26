@@ -1,0 +1,82 @@
+/* Admin-Panel - eigenständige Seite (admin.html), nutzt main.css nur für Farbvariablen/Basis-
+   Komponenten (.btn/.toast/.nav-btn/.hidden), aber ein eigenes, breiteres Tabellen-Layout statt
+   des schmalen Handy-Layouts von index.html - das Admin-Panel ist für den Desktop gedacht. */
+
+#admin-app { max-width: 1100px; margin: 0 auto; padding: 16px; }
+
+#admin-login-screen {
+    max-width: 320px;
+    margin: 80px auto 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    text-align: center;
+}
+#admin-login-screen input {
+    background: var(--bg-panel-raised);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 10px;
+    border-radius: 8px;
+    font-size: 15px;
+}
+
+.admin-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 14px;
+}
+.admin-header h1 { margin: 0; color: var(--accent); font-size: 20px; }
+
+.admin-nav {
+    display: flex;
+    gap: 4px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+}
+.admin-nav .nav-btn {
+    flex: none;
+    padding: 10px 16px;
+    border-bottom: 2px solid transparent;
+}
+.admin-nav .nav-btn.active { border-bottom-color: var(--accent); }
+
+.admin-tab-panel { display: none; }
+.admin-tab-panel.active { display: block; }
+
+.admin-table-wrap { overflow-x: auto; }
+.admin-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+    margin-bottom: 20px;
+}
+.admin-table th, .admin-table td {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    white-space: nowrap;
+}
+.admin-table th { color: var(--text-dim); font-weight: 600; font-size: 12px; text-transform: uppercase; }
+.admin-table input {
+    width: 70px;
+    background: var(--bg-panel-raised);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 5px 6px;
+    border-radius: 6px;
+    font-size: 13px;
+}
+.admin-table .admin-name-cell { white-space: normal; max-width: 220px; }
+.admin-table .admin-save-btn { padding: 6px 12px; font-size: 13px; }
+
+.admin-category-heading {
+    color: var(--accent);
+    margin: 18px 0 8px;
+    font-size: 15px;
+}
+.admin-config-desc { color: var(--text-dim); font-size: 12px; max-width: 360px; white-space: normal; }
+
+.admin-danger-btn { padding: 6px 10px; font-size: 12px; }
