@@ -1,0 +1,30 @@
+<?php
+
+// VORLAGE für die Produktiv-config.php - NICHT diese Datei selbst verwenden, sondern eine
+// echte Kopie als api/config/config.php einmalig manuell per FTP auf den Server hochladen
+// (siehe docs/DEPLOY.md). Der automatische Deploy-Workflow lässt api/config/config.php
+// absichtlich unangetastet, damit diese Produktiv-Zugangsdaten nie überschrieben werden und
+// nie im Git-Repo landen.
+
+return [
+    'db' => [
+        // Von deinem Hoster beim Anlegen der Datenbank mitgeteilt - Host ist bei den meisten
+        // Shared-Hostern "localhost", NICHT die lokale Dev-IP/Port hier im Repo.
+        'host' => 'localhost',
+        'port' => 3306,
+        'name' => 'DEIN_DB_NAME',
+        'user' => 'DEIN_DB_USER',
+        'pass' => 'DEIN_DB_PASSWORT',
+        'charset' => 'utf8mb4',
+    ],
+    'app' => [
+        'env' => 'production',
+        'token_secret' => 'ERSETZEN: zufälliger langer String',
+        // MUSS für den Produktivbetrieb auf 1 stehen - der Wert 20 in der lokalen Dev-config.php
+        // ist bewusst beschleunigt, damit sich Werkstatt-/Trainingszeiten beim Testen nicht
+        // tagelang hinziehen.
+        'game_speed' => 1,
+        // Eigenes, sicheres Passwort - NICHT den Dev-Standardwert übernehmen.
+        'admin_password' => 'ERSETZEN: eigenes sicheres Admin-Passwort',
+    ],
+];

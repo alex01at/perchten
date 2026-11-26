@@ -1,0 +1,7 @@
+# Leitet /api/... intern an api/public/index.php weiter (REQUEST_URI bleibt dabei unverändert,
+# der eigene Router in index.php liest weiterhin "/api/register" etc.) - alles andere (index.html,
+# css/, js/, img/, admin.html) wird von Apache ganz normal als statische Datei ausgeliefert, ohne
+# dass diese Regel greift.
+RewriteEngine On
+RewriteCond %{REQUEST_URI} ^/api/
+RewriteRule ^api/.*$ api/public/index.php [L]

@@ -1,0 +1,43 @@
+name: Deploy nach perchten.internetprofis.at
+
+# Bewusst NUR manuell auslösbar (kein automatischer Deploy bei jedem Push) - bei einem noch
+# jungen Solo-Projekt soll ein Push nicht automatisch sofort live gehen, sondern erst nach
+# bewusstem Klick auf "Run workflow" im Actions-Tab.
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@v4
+
+      - name: Deploy-Verzeichnis vorbereiten
+        run: |
+          mkdir -p deploy-staging
+          # api/ komplett übernehmen, ABER NICHT die Produktiv-config.php überschreiben (liegt
+          # nur einmalig manuell per FTP auf dem Server, siehe docs/DEPLOY.md) und nicht die
+          # lokale Vorlage mitschicken.
+          rsync -a --exclude 'config/config.php' --exclude 'config/config.production.php.example' \
+            api/ deploy-staging/api/
+          # www/ komplett übernehmen, aber config.js (Dev-LAN-IP) durch die Produktiv-Variante
+          # ersetzen - config.production.js selbst wird nicht mit hochgeladen.
+          rsync -a --exclude 'config.js' --exclude 'config.production.js' www/ deploy-staging/www/
+          cp www/config.production.js deploy-staging/www/config.js
+
+      - name: Nach dem Server hochladen (FTPS)
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ftps
+          local-dir: deploy-staging/
+          server-dir: ${{ secrets.FTP_SERVER_DIR }}
+          # api/config/config.php und api/config/config.production.php.example existieren im
+          # Staging-Ordner gar nicht erst (siehe oben) - zusätzlich hier ausschließen, falls der
+          # Server-Ordner schon eine abweichende Datei an diesem Pfad hätte, die NICHT durch das
+          # Fehlen in local-dir gelöscht werden soll.
+          exclude: |
+            **/api/config/config.php
