@@ -425,12 +425,18 @@
             html += '<p class="hint">Aktuell keine offenen Veranstaltungen.</p>';
         }
         events.forEach(ev => {
+            const materialReward = [
+                ev.rewardHolz ? `${ev.rewardHolz}🪵` : '',
+                ev.rewardFell ? `${ev.rewardFell}🦫` : '',
+                ev.rewardMetall ? `${ev.rewardMetall}⚒️` : '',
+                ev.rewardPigment ? `${ev.rewardPigment}🎨` : '',
+            ].filter(Boolean).join(' ');
             html += `
                 <div class="event-row">
                     <div class="row-main">
                         <span class="row-title">${escapeHtml(ev.name)}</span>
                         <span class="row-sub">min. ${ev.minMembers} Mitglieder, Qualität ab ${qualityName(ev.minEquipmentQuality)} ·
-                            Belohnung: ${ev.rewardCredits} Kasse, ${ev.rewardReputation} Ansehen ·
+                            Belohnung: ${ev.rewardCredits} Kasse, ${ev.rewardReputation} Ansehen${materialReward ? ', ' + materialReward : ''} ·
                             ${ev.maxWinners} Platz/Plätze</span>
                     </div>
                     ${state.role === 'obmann' ? `<button class="btn primary" data-apply-event="${ev.id}">Bewerben</button>` : ''}

@@ -260,10 +260,17 @@ check($foreignDecide['status'] === 404, 'Nicht existierende/fremde Bewerbung abg
 
 echo "Test 8: Veranstaltung - Bewerbung + Auslosung (genau 1 Gewinner von 2 Bewerbern)\n";
 $pdo->prepare(
-    "INSERT INTO events (name, tier, slot_at, application_deadline, min_members, min_equipment_quality, max_winners, reward_credits, reward_reputation)
-     VALUES ('Testumzug', 1, UTC_TIMESTAMP() + INTERVAL 1 DAY, UTC_TIMESTAMP() + INTERVAL 1 MINUTE, 1, 1, 1, 100, 10)"
+    "INSERT INTO events (name, tier, slot_at, application_deadline, min_members, min_equipment_quality, max_winners, reward_credits, reward_reputation, reward_holz)
+     VALUES ('Testumzug', 1, UTC_TIMESTAMP() + INTERVAL 1 DAY, UTC_TIMESTAMP() + INTERVAL 1 MINUTE, 1, 1, 1, 100, 10, 8)"
 )->execute();
 $eventId = (int) $pdo->lastInsertId();
+
+$holzBeforeStmt = $pdo->prepare('SELECT id, holz FROM clubs');
+$holzBeforeStmt->execute();
+$holzBefore = [];
+foreach ($holzBeforeStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+    $holzBefore[(int) $row['id']] = (int) $row['holz'];
+}
 
 // Alex' Verein erfüllt die Anforderungen (Mitglieder + Holzmaske Q1 aus Test 5).
 $applyEvent1 = apiCall('POST', '/api/events/apply', ['eventId' => $eventId], $alex['token']);
@@ -296,10 +303,11 @@ check(count($results) === 2, 'Für beide Bewerber ein Ergebnis erzeugt');
 check(count($winners) === 1, 'Genau ein Gewinner ausgelost (max_winners=1 bei 2 Bewerbern)');
 
 $winnerClubId = array_values($winners)[0]['club_id'] ?? null;
-$winnerCreditsStmt = $pdo->prepare('SELECT credits, reputation FROM clubs WHERE id = ?');
+$winnerCreditsStmt = $pdo->prepare('SELECT credits, reputation, holz FROM clubs WHERE id = ?');
 $winnerCreditsStmt->execute([$winnerClubId]);
 $winnerClub = $winnerCreditsStmt->fetch(PDO::FETCH_ASSOC);
 check((int) $winnerClub['reputation'] === 10, 'Gewinner-Verein hat die Ansehen-Belohnung gutgeschrieben');
+check((int) $winnerClub['holz'] === $holzBefore[$winnerClubId] + 8, 'Gewinner-Verein hat zusätzlich 8 Holz als Rohstoff-Belohnung erhalten');
 
 $eventResolvedStmt = $pdo->prepare('SELECT resolved FROM events WHERE id = ?');
 $eventResolvedStmt->execute([$eventId]);

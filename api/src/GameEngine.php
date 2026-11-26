@@ -727,8 +727,9 @@ final class GameEngine
 
         try {
             $stmt = $pdo->query(
-                "SELECT id, max_winners, reward_credits, reward_reputation FROM events
-                 WHERE resolved = 0 AND application_deadline <= UTC_TIMESTAMP()"
+                "SELECT id, max_winners, reward_credits, reward_reputation,
+                        reward_holz, reward_fell, reward_metall, reward_pigment
+                 FROM events WHERE resolved = 0 AND application_deadline <= UTC_TIMESTAMP()"
             );
 
             foreach ($stmt->fetchAll() as $event) {
@@ -744,17 +745,29 @@ final class GameEngine
                     foreach ($clubIds as $clubId) {
                         $won = in_array($clubId, $winners, true);
                         $pdo->prepare(
-                            'INSERT INTO event_results (event_id, club_id, outcome, reward_credits_awarded, reward_reputation_awarded)
-                             VALUES (?, ?, ?, ?, ?)'
+                            'INSERT INTO event_results (event_id, club_id, outcome, reward_credits_awarded, reward_reputation_awarded,
+                             reward_holz_awarded, reward_fell_awarded, reward_metall_awarded, reward_pigment_awarded)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
                         )->execute([
                             $event['id'], $clubId, $won ? 'won' : 'lost',
                             $won ? $event['reward_credits'] : 0,
                             $won ? $event['reward_reputation'] : 0,
+                            $won ? $event['reward_holz'] : 0,
+                            $won ? $event['reward_fell'] : 0,
+                            $won ? $event['reward_metall'] : 0,
+                            $won ? $event['reward_pigment'] : 0,
                         ]);
 
                         if ($won) {
-                            $pdo->prepare('UPDATE clubs SET credits = credits + ?, reputation = reputation + ? WHERE id = ?')
-                                ->execute([$event['reward_credits'], $event['reward_reputation'], $clubId]);
+                            $pdo->prepare(
+                                'UPDATE clubs SET credits = credits + ?, reputation = reputation + ?,
+                                 holz = holz + ?, fell = fell + ?, metall = metall + ?, pigment = pigment + ?
+                                 WHERE id = ?'
+                            )->execute([
+                                $event['reward_credits'], $event['reward_reputation'],
+                                $event['reward_holz'], $event['reward_fell'], $event['reward_metall'], $event['reward_pigment'],
+                                $clubId,
+                            ]);
                         }
                     }
 
@@ -789,6 +802,10 @@ final class GameEngine
             'maxWinners' => (int) $e['max_winners'],
             'rewardCredits' => (int) $e['reward_credits'],
             'rewardReputation' => (int) $e['reward_reputation'],
+            'rewardHolz' => (int) $e['reward_holz'],
+            'rewardFell' => (int) $e['reward_fell'],
+            'rewardMetall' => (int) $e['reward_metall'],
+            'rewardPigment' => (int) $e['reward_pigment'],
         ], $stmt->fetchAll())];
     }
 
