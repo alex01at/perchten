@@ -1,0 +1,12 @@
+{
+  "appId": "com.perchten.app",
+  "appName": "Perchten",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": true
+  },
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  }
+}
