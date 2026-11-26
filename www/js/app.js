@@ -44,6 +44,7 @@
     // (gleiche Lehre wie beim Starforge-Sprite-Versuch: nichts Unpassendes zusammenmischen).
     const REAL_AVATAR_ASSETS = {
         maennlich: { body: 'img/avatar/basis_koerper.png', head: 'img/avatar/kopf_basis.png' },
+        weiblich: { body: 'img/avatar/basis_koerper_w.png', head: 'img/avatar/kopf_basis_w.png' },
     };
 
     function buildAvatarMarkup(gender, hasMaske, hasFell) {
