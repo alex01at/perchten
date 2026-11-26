@@ -98,13 +98,16 @@ $blockedFound = apiCall('POST', '/api/club/found', ['name' => 'Zu früh'], $alex
 check($blockedFound['status'] === 403, 'Vereinsgründung ohne Maske+Fell abgelehnt (403)');
 
 // Holz kommt über das Zirbenholz-Minispiel (eigener Test 9), Fell über das Fell-striegeln-
-// Minispiel (eigener Test 10) - hier nur der einfache Klick-Sammler für die übrigen Materialien.
-$gatherMetall = apiCall('POST', '/api/personal/gather', ['material' => 'metall'], $alex['token']);
-check($gatherMetall['status'] === 200, 'Metall gesammelt');
-$gatherAgain = apiCall('POST', '/api/personal/gather', ['material' => 'metall'], $alex['token']);
+// Minispiel (eigener Test 10), Metall über das Schmiede-Minispiel (eigener Test 11) - hier nur
+// der einfache Klick-Sammler für das letzte verbleibende Material.
+$gatherPigment = apiCall('POST', '/api/personal/gather', ['material' => 'pigment'], $alex['token']);
+check($gatherPigment['status'] === 200, 'Pigment gesammelt');
+$gatherAgain = apiCall('POST', '/api/personal/gather', ['material' => 'pigment'], $alex['token']);
 check($gatherAgain['status'] === 429, 'Sammeln während Abklingzeit abgelehnt (429)');
 $gatherHolzRejected = apiCall('POST', '/api/personal/gather', ['material' => 'holz'], $alex['token']);
 check($gatherHolzRejected['status'] === 422, 'Holz per einfachem Klick-Sammler abgelehnt (422)');
+$gatherMetallRejected = apiCall('POST', '/api/personal/gather', ['material' => 'metall'], $alex['token']);
+check($gatherMetallRejected['status'] === 422, 'Metall per einfachem Klick-Sammler abgelehnt (422)');
 
 // Abklingzeit per DB überspringen statt in jedem Testlauf echt zu warten.
 $pdo->prepare("UPDATE players SET last_gather_at = UTC_TIMESTAMP() - INTERVAL 1 HOUR, holz = 100, fell = 100, metall = 100, pigment = 100
@@ -389,6 +392,85 @@ check($fellFinishLate['status'] === 200 && $fellFinishLate['body']['bonusApplied
 
 $resiState = apiCall('GET', '/api/state', null, $resi['token']);
 check($resiState['body']['personal']['fell'] === 47, 'Beide Fell-Runden zusammen gutgeschrieben (26+21=47 Fell)');
+
+// --- Test 11: "In der Schmiede"-Minispiel ---
+
+echo "Test 11: In der Schmiede-Minispiel\n";
+$schmid = registerPlayer($createdDeviceIds, 'schmid');
+
+$hammerWithoutRound = apiCall('POST', '/api/personal/forge/hammer', [], $schmid['token']);
+check($hammerWithoutRound['status'] === 409, 'Hammerschlag ohne aktive Runde abgelehnt (409)');
+$bellowsWithoutRound = apiCall('POST', '/api/personal/forge/bellows', [], $schmid['token']);
+check($bellowsWithoutRound['status'] === 409, 'Blasebalg ohne aktive Runde abgelehnt (409)');
+
+$gatherMetallRejectedAgain = apiCall('POST', '/api/personal/gather', ['material' => 'metall'], $schmid['token']);
+check($gatherMetallRejectedAgain['status'] === 422, 'Einfacher Klick-Sammler lehnt Metall ab (422)');
+
+$forgeStart = apiCall('POST', '/api/personal/forge/start', [], $schmid['token']);
+check($forgeStart['status'] === 200 && $forgeStart['body']['targetMetall'] === 30, 'Schmiede-Runde gestartet (Ziel 30 Metall)');
+
+$hammerCold = apiCall('POST', '/api/personal/forge/hammer', [], $schmid['token']);
+check($hammerCold['status'] === 200 && $hammerCold['body']['zone'] === 'zu_kalt' && $hammerCold['body']['reward'] === 0,
+    'Schlag direkt nach Rundenstart (Hitze 0) ergibt "zu_kalt" (+0 Metall)');
+
+// Hitze per DB auf den optimalen Bereich setzen (einfacher als N echte Blasebalg-Aufrufe).
+$pdo->prepare('UPDATE players SET forge_heat = 75, forge_heat_updated_at = ? WHERE device_id = ?')
+    ->execute([microtime(true), $schmid['deviceId']]);
+$hammerGood = apiCall('POST', '/api/personal/forge/hammer', [], $schmid['token']);
+check($hammerGood['status'] === 200 && $hammerGood['body']['zone'] === 'gut' && $hammerGood['body']['reward'] === 3,
+    'Schlag bei Hitze 75% (optimal) ergibt "gut" (+3 Metall)');
+
+$pdo->prepare('UPDATE players SET forge_heat = 50, forge_heat_updated_at = ? WHERE device_id = ?')
+    ->execute([microtime(true), $schmid['deviceId']]);
+$hammerOk = apiCall('POST', '/api/personal/forge/hammer', [], $schmid['token']);
+check($hammerOk['status'] === 200 && $hammerOk['body']['zone'] === 'mittel' && $hammerOk['body']['reward'] === 1,
+    'Schlag bei Hitze 50% (Zwischenzone) ergibt "mittel" (+1 Metall)');
+
+$pdo->prepare('UPDATE players SET forge_heat = 97, forge_heat_updated_at = ? WHERE device_id = ?')
+    ->execute([microtime(true), $schmid['deviceId']]);
+$hammerHot = apiCall('POST', '/api/personal/forge/hammer', [], $schmid['token']);
+check($hammerHot['status'] === 200 && $hammerHot['body']['zone'] === 'zu_heiss' && $hammerHot['body']['reward'] === 0,
+    'Schlag bei Hitze 97% (überhitzt) ergibt "zu_heiss" (+0 Metall)');
+
+// Blasebalg: Hitze 50 vor 0s -> +10 erwartet (kein Zerfall in der Zwischenzeit).
+$pdo->prepare('UPDATE players SET forge_heat = 50, forge_heat_updated_at = ? WHERE device_id = ?')
+    ->execute([microtime(true), $schmid['deviceId']]);
+$bellowsResult = apiCall('POST', '/api/personal/forge/bellows', [], $schmid['token']);
+check($bellowsResult['status'] === 200 && abs($bellowsResult['body']['heat'] - 60.0) < 1.0,
+    'Blasebalg erhöht die Hitze um 10% (50 -> ~60)');
+
+// Zerfall: Hitze 100 vor 2s gesetzt -> bei 5%/s Zerfall sollten jetzt ~90% übrig sein (noch "gut").
+$pdo->prepare('UPDATE players SET forge_heat = 100, forge_heat_updated_at = ? WHERE device_id = ?')
+    ->execute([microtime(true) - 2, $schmid['deviceId']]);
+$hammerDecay = apiCall('POST', '/api/personal/forge/hammer', [], $schmid['token']);
+check($hammerDecay['status'] === 200 && $hammerDecay['body']['heat'] <= 91 && $hammerDecay['body']['heat'] >= 89,
+    'Hitze zerfällt korrekt über die Zeit (100% vor 2s -> ca. 90%)');
+
+// Fortschrittsziel: knapp unter dem Ziel von 30 -> ein weiterer "guter" Treffer beendet die Runde.
+$pdo->prepare('UPDATE players SET forge_progress_metall = 28, forge_heat = 75, forge_heat_updated_at = ? WHERE device_id = ?')
+    ->execute([microtime(true), $schmid['deviceId']]);
+$hammerFinal = apiCall('POST', '/api/personal/forge/hammer', [], $schmid['token']);
+check($hammerFinal['status'] === 200 && $hammerFinal['body']['roundOver'] === true && $hammerFinal['body']['progressMetall'] === 31,
+    'Fortschrittsziel erreicht (28+3=31>=30) beendet die Runde');
+
+$hammerAfterOver = apiCall('POST', '/api/personal/forge/hammer', [], $schmid['token']);
+check($hammerAfterOver['status'] === 409, 'Schlag nach Rundenende ohne neue Runde abgelehnt (409)');
+
+$pdo->prepare('UPDATE players SET last_forge_round_at = UTC_TIMESTAMP() WHERE device_id = ?')->execute([$schmid['deviceId']]);
+$forgeStartTooSoon = apiCall('POST', '/api/personal/forge/start', [], $schmid['token']);
+check($forgeStartTooSoon['status'] === 429, 'Neue Schmiede-Runde während Abklingzeit abgelehnt (429)');
+
+// Zeitablauf: Rundenstart per DB weit in die Vergangenheit setzen -> abgelaufen, auch ohne
+// Fortschrittsziel.
+$pdo->prepare('UPDATE players SET last_forge_round_at = NULL WHERE device_id = ?')->execute([$schmid['deviceId']]);
+apiCall('POST', '/api/personal/forge/start', [], $schmid['token']);
+$pdo->prepare('UPDATE players SET forge_round_started_at = ? WHERE device_id = ?')
+    ->execute([microtime(true) - 999, $schmid['deviceId']]);
+$hammerExpired = apiCall('POST', '/api/personal/forge/hammer', [], $schmid['token']);
+check($hammerExpired['status'] === 409, 'Schlag nach Zeitablauf der Runde abgelehnt (409)');
+
+$schmidState = apiCall('GET', '/api/state', null, $schmid['token']);
+check($schmidState['body']['personal']['metall'] === 10, 'Alle gewerteten Treffer wurden gutgeschrieben (0+3+1+0+3+3=10 Metall)');
 
 // --- Aufräumen -------------------------------------------------------------------------------
 

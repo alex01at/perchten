@@ -569,6 +569,11 @@
             return;
         }
 
+        if (evt.target.closest('#forge-open-btn')) {
+            ForgeMinigame.open(() => refresh());
+            return;
+        }
+
         if (evt.target.closest('#shop-open-btn')) {
             showShop();
             return;

@@ -77,6 +77,21 @@ $router->post('/api/personal/fell/finish', function (array $body) use ($pdo, $re
     Response::json(GameEngine::finishFellRound($pdo, (int) $player['id'], $spotsCleared));
 });
 
+$router->post('/api/personal/forge/start', function () use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    Response::json(GameEngine::startForgeRound($pdo, (int) $player['id']));
+});
+
+$router->post('/api/personal/forge/bellows', function () use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    Response::json(GameEngine::bellowsForge($pdo, (int) $player['id']));
+});
+
+$router->post('/api/personal/forge/hammer', function () use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    Response::json(GameEngine::hammerForge($pdo, (int) $player['id']));
+});
+
 $router->post('/api/personal/craft', function (array $body) use ($pdo, $requirePlayer) {
     $player = $requirePlayer();
     $equipmentTypeId = (int) ($body['equipmentTypeId'] ?? 0);

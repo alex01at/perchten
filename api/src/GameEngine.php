@@ -51,6 +51,22 @@ final class GameEngine
     private const FELL_PER_SPOT_REWARD = 3;
     private const FELL_BONUS_PERCENT = 20;
 
+    // "In der Schmiede"-Minispiel: Hitze fällt kontinuierlich (feste Rate/Sekunde), Blasebalg
+    // erhöht sie um einen festen Betrag, Hammerschlag wertet die AKTUELLE Hitze aus - alles aus
+    // gespeichertem Hitzewert + verstrichener Server-Zeit exakt nachrechenbar (wie beim
+    // Hack-Minispiel), keine Client-Vertrauensfrage wie beim Fell-striegeln.
+    private const FORGE_ROUND_SECONDS = 20;
+    private const FORGE_ROUND_COOLDOWN_SECONDS = 20;
+    private const FORGE_DECAY_PER_SECOND = 5.0;
+    private const FORGE_BELLOWS_BOOST = 10.0;
+    private const FORGE_OPTIMAL_MIN = 60.0;
+    private const FORGE_OPTIMAL_MAX = 90.0;
+    private const FORGE_COLD_THRESHOLD = 40.0;
+    private const FORGE_OVERHEAT_THRESHOLD = 95.0;
+    private const FORGE_HIT_REWARD_GOOD = 3;
+    private const FORGE_HIT_REWARD_OK = 1;
+    private const FORGE_TARGET_METALL = 30;
+
     private static function gameSpeed(): float
     {
         static $config = null;
@@ -203,7 +219,9 @@ final class GameEngine
         // Holz kommt über das Zirbenholz-Spalten-Minispiel (siehe startChopRound()/swingChop()),
         // Fell über das Fell-striegeln-Minispiel (siehe startFellRound()/finishFellRound()) -
         // beide nicht mehr über den einfachen Klick-Sammler.
-        if (!in_array($material, ['metall', 'pigment'], true)) {
+        // Metall kommt über das "In der Schmiede"-Minispiel (siehe startForgeRound()/
+        // bellowsForge()/hammerForge()), nicht mehr über den einfachen Klick-Sammler.
+        if (!in_array($material, ['pigment'], true)) {
             Response::error('Unbekanntes Material', 422);
         }
 
@@ -433,6 +451,166 @@ final class GameEngine
             'reward' => $reward,
             'spotsCleared' => $spotsCleared,
             'bonusApplied' => $bonusApplied,
+        ];
+    }
+
+    /** Hitze zum Zeitpunkt $now aus gespeichertem Wert + Zerfall seit $updatedAt, auf 0-100 geklemmt. */
+    private static function forgeHeatNow(float $storedHeat, float $updatedAt, float $now): float
+    {
+        $elapsed = max(0.0, $now - $updatedAt);
+        $decayed = $storedHeat - $elapsed * self::FORGE_DECAY_PER_SECOND;
+
+        return max(0.0, min(100.0, $decayed));
+    }
+
+    private static function forgeAssertRoundActive(array $player, float $now): void
+    {
+        if ($player['forge_round_started_at'] === null) {
+            Response::error('Keine aktive Runde - erst eine neue starten', 409);
+        }
+        if ($now - (float) $player['forge_round_started_at'] > self::FORGE_ROUND_SECONDS) {
+            Response::error('Runde ist bereits abgelaufen', 409);
+        }
+    }
+
+    public static function startForgeRound(PDO $pdo, int $playerId): array
+    {
+        $pdo->beginTransaction();
+
+        try {
+            self::assertNoClubYet($pdo, $playerId);
+
+            $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
+            $stmt->execute([$playerId]);
+            $player = $stmt->fetch();
+
+            // Kein (int)-Cast - gleiche Lektion wie bei den anderen Minispiel-Cooldowns.
+            $cooldown = self::FORGE_ROUND_COOLDOWN_SECONDS / self::gameSpeed();
+            if ($player['last_forge_round_at'] !== null) {
+                $readyAt = self::toEpoch($player['last_forge_round_at']) + $cooldown;
+                if (self::now()->getTimestamp() < $readyAt) {
+                    $pdo->rollBack();
+                    Response::error('Noch nicht bereit - warte noch ' . ($readyAt - self::now()->getTimestamp()) . 's', 429);
+                }
+            }
+
+            $startedAt = microtime(true);
+            $pdo->prepare(
+                'UPDATE players SET forge_round_started_at = ?, forge_heat = 0, forge_heat_updated_at = ?,
+                 forge_progress_metall = 0, last_forge_round_at = UTC_TIMESTAMP() WHERE id = ?'
+            )->execute([$startedAt, $startedAt, $playerId]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return [
+            'roundStartedAt' => $startedAt,
+            'serverNow' => microtime(true),
+            'durationSeconds' => self::FORGE_ROUND_SECONDS,
+            'decayPerSecond' => self::FORGE_DECAY_PER_SECOND,
+            'bellowsBoost' => self::FORGE_BELLOWS_BOOST,
+            'optimalMin' => self::FORGE_OPTIMAL_MIN,
+            'optimalMax' => self::FORGE_OPTIMAL_MAX,
+            'coldThreshold' => self::FORGE_COLD_THRESHOLD,
+            'overheatThreshold' => self::FORGE_OVERHEAT_THRESHOLD,
+            'targetMetall' => self::FORGE_TARGET_METALL,
+        ];
+    }
+
+    public static function bellowsForge(PDO $pdo, int $playerId): array
+    {
+        $pdo->beginTransaction();
+
+        try {
+            self::assertNoClubYet($pdo, $playerId);
+
+            $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
+            $stmt->execute([$playerId]);
+            $player = $stmt->fetch();
+
+            $now = microtime(true);
+            self::forgeAssertRoundActive($player, $now);
+
+            $heat = self::forgeHeatNow((float) $player['forge_heat'], (float) $player['forge_heat_updated_at'], $now);
+            $heat = min(100.0, $heat + self::FORGE_BELLOWS_BOOST);
+
+            $pdo->prepare('UPDATE players SET forge_heat = ?, forge_heat_updated_at = ? WHERE id = ?')
+                ->execute([$heat, $now, $playerId]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['heat' => round($heat, 1)];
+    }
+
+    public static function hammerForge(PDO $pdo, int $playerId): array
+    {
+        $pdo->beginTransaction();
+
+        try {
+            self::assertNoClubYet($pdo, $playerId);
+
+            $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
+            $stmt->execute([$playerId]);
+            $player = $stmt->fetch();
+
+            $now = microtime(true);
+            self::forgeAssertRoundActive($player, $now);
+
+            $heat = self::forgeHeatNow((float) $player['forge_heat'], (float) $player['forge_heat_updated_at'], $now);
+
+            if ($heat >= self::FORGE_OPTIMAL_MIN && $heat <= self::FORGE_OPTIMAL_MAX) {
+                $zone = 'gut';
+                $reward = self::FORGE_HIT_REWARD_GOOD;
+            } elseif ($heat < self::FORGE_COLD_THRESHOLD) {
+                $zone = 'zu_kalt';
+                $reward = 0;
+            } elseif ($heat > self::FORGE_OVERHEAT_THRESHOLD) {
+                $zone = 'zu_heiss';
+                $reward = 0;
+            } else {
+                $zone = 'mittel';
+                $reward = self::FORGE_HIT_REWARD_OK;
+            }
+
+            $progress = (int) $player['forge_progress_metall'] + $reward;
+            $elapsedAfterHit = $now - (float) $player['forge_round_started_at'];
+            $roundOver = $progress >= self::FORGE_TARGET_METALL || $elapsedAfterHit >= self::FORGE_ROUND_SECONDS;
+
+            $pdo->prepare(
+                'UPDATE players SET metall = metall + ?, forge_heat = ?, forge_heat_updated_at = ?,
+                 forge_progress_metall = ?, forge_round_started_at = ? WHERE id = ?'
+            )->execute([
+                $reward, $heat, $now, $progress,
+                $roundOver ? null : $player['forge_round_started_at'],
+                $playerId,
+            ]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return [
+            'zone' => $zone,
+            'reward' => $reward,
+            'heat' => round($heat, 1),
+            'progressMetall' => $progress,
+            'targetMetall' => self::FORGE_TARGET_METALL,
+            'roundOver' => $roundOver,
         ];
     }
 
