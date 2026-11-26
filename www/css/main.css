@@ -655,14 +655,16 @@ input {
     position: absolute;
     top: 6%; left: 58%;
     width: 42%;
-    transform-origin: 85% 15%;
-    transform: rotate(-28deg);
+    /* Pivot an der Hand/Umwicklung am Griffende (unten rechts im Bild) - der Kopf (oben links)
+       muss den großen Bogen schlagen, nicht umgekehrt. */
+    transform-origin: 88% 90%;
+    transform: rotate(10deg);
     transition: transform 0.12s ease-out;
     pointer-events: none;
     user-select: none;
     filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.6));
 }
-.forge-hammer.forge-hammer-swing { transform: rotate(18deg) translate(-6%, 8%); }
+.forge-hammer.forge-hammer-swing { transform: rotate(-45deg); }
 
 .forge-bellows {
     position: absolute;
