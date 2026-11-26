@@ -147,6 +147,7 @@
         el('login-screen').classList.remove('hidden');
         el('onboarding-screen').classList.add('hidden');
         el('main-screen').classList.add('hidden');
+        hideShop();
     }
 
     function render() {
@@ -155,7 +156,11 @@
         if (state.role === null) {
             el('login-screen').classList.add('hidden');
             el('main-screen').classList.add('hidden');
-            el('onboarding-screen').classList.remove('hidden');
+            // Shop ist ein eigener Bildschirm - wenn er gerade offen ist, nicht von einem
+            // zwischenzeitlichen refresh() (z.B. nach einem Kauf) wieder verdeckt werden lassen.
+            if (el('shop-screen').classList.contains('hidden')) {
+                el('onboarding-screen').classList.remove('hidden');
+            }
             renderOnboarding();
             return;
         }
@@ -164,6 +169,7 @@
         el('onboarding-screen').classList.add('hidden');
         el('main-screen').classList.remove('hidden');
         el('main-screen').style.display = 'flex';
+        hideShop();
 
         const club = state.club;
         el('res-holz').textContent = club.holz;
@@ -211,31 +217,8 @@
             btn.disabled = !gatherReady;
         });
 
-        const catalog = state.equipmentCatalog || [];
-        const maskeType = catalog.find(e => e.kind === 'maske' && e.qualityLevel === 1);
-        const fellType = catalog.find(e => e.kind === 'fell' && e.qualityLevel === 1);
-        const craftOptions = el('personal-craft-options');
-        craftOptions.innerHTML = '';
-        [maskeType, fellType].filter(Boolean).forEach(opt => {
-            const cost = [
-                opt.costHolz ? `${opt.costHolz}🪵` : '',
-                opt.costFell ? `${opt.costFell}🦫` : '',
-                opt.costMetall ? `${opt.costMetall}⚒️` : '',
-                opt.costPigment ? `${opt.costPigment}🎨` : '',
-            ].filter(Boolean).join(' ');
-            const row = document.createElement('div');
-            row.className = 'quality-row';
-            row.innerHTML = `<span>${escapeHtml(opt.name)} <span class="row-sub">${cost}</span></span>
-                <button class="btn" data-personal-craft="${opt.equipmentTypeId}">Kaufen</button>`;
-            craftOptions.appendChild(row);
-        });
-
-        const equipmentList = el('personal-equipment-list');
-        equipmentList.innerHTML = (personal.equipment || []).map(e =>
-            `<div class="row-sub">${escapeHtml(e.name)} (${qualityName(e.qualityLevel)})</div>`
-        ).join('') || '<p class="hint">Noch nichts gekauft.</p>';
-
         el('club-choice-panel').classList.toggle('hidden', !ready);
+        renderShop();
 
         const list = el('club-list');
         list.innerHTML = '';
@@ -253,6 +236,50 @@
         });
         if ((state.clubs || []).length === 0) {
             list.innerHTML = '<p class="hint">Noch kein Verein gegründet - sei der Erste.</p>';
+        }
+    }
+
+    // Eigener Bildschirm (nicht Teil der Sammel-Vorstufe) - aktuell nur der allgemeine Shop vor
+    // dem Verein, später soll derselbe Rahmen auch für einen Vereinsshop genutzt werden.
+    function renderShop() {
+        if (!state || !state.personal) return;
+        const personal = state.personal;
+
+        const catalog = state.equipmentCatalog || [];
+        const maskeType = catalog.find(e => e.kind === 'maske' && e.qualityLevel === 1);
+        const fellType = catalog.find(e => e.kind === 'fell' && e.qualityLevel === 1);
+        const items = el('shop-items');
+        items.innerHTML = '';
+        [maskeType, fellType].filter(Boolean).forEach(opt => {
+            const cost = [
+                opt.costHolz ? `${opt.costHolz}🪵` : '',
+                opt.costFell ? `${opt.costFell}🦫` : '',
+                opt.costMetall ? `${opt.costMetall}⚒️` : '',
+                opt.costPigment ? `${opt.costPigment}🎨` : '',
+            ].filter(Boolean).join(' ');
+            const row = document.createElement('div');
+            row.className = 'quality-row';
+            row.innerHTML = `<span>${escapeHtml(opt.name)} <span class="row-sub">${cost}</span></span>
+                <button class="btn" data-personal-craft="${opt.equipmentTypeId}">Kaufen</button>`;
+            items.appendChild(row);
+        });
+
+        const owned = el('shop-owned-list');
+        owned.innerHTML = (personal.equipment || []).map(e =>
+            `<div class="row-sub">${escapeHtml(e.name)} (${qualityName(e.qualityLevel)})</div>`
+        ).join('') || '<p class="hint">Noch nichts gekauft.</p>';
+    }
+
+    function showShop() {
+        el('onboarding-screen').classList.add('hidden');
+        el('shop-screen').classList.remove('hidden');
+        renderShop();
+    }
+
+    function hideShop() {
+        el('shop-screen').classList.add('hidden');
+        if (state && state.role === null) {
+            el('onboarding-screen').classList.remove('hidden');
         }
     }
 
@@ -508,6 +535,11 @@
             return;
         }
 
+        if (evt.target.closest('#shop-open-btn')) {
+            showShop();
+            return;
+        }
+
         const gatherBtn = evt.target.closest('[data-gather]');
         if (gatherBtn) {
             try {
@@ -516,9 +548,12 @@
             } catch (e) {
                 showToast(e.message || 'Noch nicht bereit');
             }
-            return;
         }
+    });
 
+    el('shop-back-btn').addEventListener('click', hideShop);
+
+    el('shop-screen').addEventListener('click', async (evt) => {
         const craftBtn = evt.target.closest('[data-personal-craft]');
         if (craftBtn) {
             try {

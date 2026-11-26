@@ -29,7 +29,7 @@
         <p class="hint" id="onboarding-hint"></p>
 
         <div class="panel" id="personal-panel" style="width: 100%; max-width: 360px; text-align: left;">
-            <h2>Deine eigene Ausrüstung</h2>
+            <h2>Material sammeln</h2>
             <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;">
                 <div class="resource-chip"><span>🪵</span><span class="value" id="p-holz">0</span></div>
                 <div class="resource-chip"><span>🦫</span><span class="value" id="p-fell">0</span></div>
@@ -42,10 +42,7 @@
                 <button class="btn" data-gather="metall">⚒️ Metall sammeln</button>
                 <button class="btn" data-gather="pigment">🎨 Pigment sammeln</button>
             </div>
-            <h3>Shop</h3>
-            <div id="personal-craft-options"></div>
-            <h3>Eigener Besitz</h3>
-            <div id="personal-equipment-list"></div>
+            <button class="btn primary" id="shop-open-btn" style="width: 100%; margin-top: 14px;">🛒 Zum Shop</button>
         </div>
 
         <div class="panel" id="club-choice-panel" style="width: 100%; max-width: 360px; text-align: left;">
@@ -58,6 +55,26 @@
 
             <h3>Bestehende Vereine</h3>
             <div class="club-list" id="club-list"></div>
+        </div>
+    </div>
+
+    <!-- Shop (eigener Bildschirm, aktuell nur allgemeiner Shop vor dem Verein - später soll
+         derselbe Rahmen auch für einen Vereinsshop genutzt werden) -->
+    <div id="shop-screen" class="hidden" style="justify-content: flex-start; padding-top: 24px;">
+        <div style="width: 100%; max-width: 360px;">
+            <button class="btn" id="shop-back-btn">← Zurück</button>
+        </div>
+        <h1 id="shop-title">Shop</h1>
+        <p class="hint">Mit gesammeltem Material kaufen.</p>
+
+        <div class="panel" style="width: 100%; max-width: 360px; text-align: left;">
+            <h2>Angebot</h2>
+            <div id="shop-items"></div>
+        </div>
+
+        <div class="panel" style="width: 100%; max-width: 360px; text-align: left;">
+            <h2>Eigener Besitz</h2>
+            <div id="shop-owned-list"></div>
         </div>
     </div>
 

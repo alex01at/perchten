@@ -61,7 +61,7 @@ input {
 }
 
 /* --- Login / Onboarding --- */
-#login-screen, #onboarding-screen {
+#login-screen, #onboarding-screen, #shop-screen {
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -71,7 +71,7 @@ input {
     padding: 24px;
     text-align: center;
 }
-#login-screen h1, #onboarding-screen h1 {
+#login-screen h1, #onboarding-screen h1, #shop-screen h1 {
     color: var(--accent);
     margin: 0 0 4px 0;
     font-size: 24px;
