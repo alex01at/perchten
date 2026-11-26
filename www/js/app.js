@@ -43,24 +43,46 @@
     // Assets da sind - lieber konsistent abstrakt als ein halbfertiges Bild-/Silhouetten-Gemisch
     // (gleiche Lehre wie beim Starforge-Sprite-Versuch: nichts Unpassendes zusammenmischen).
     const REAL_AVATAR_ASSETS = {
-        maennlich: { body: 'img/avatar/basis_koerper.png', head: 'img/avatar/kopf_basis.png' },
+        maennlich: {
+            body: 'img/avatar/basis_koerper.png',
+            head: 'img/avatar/kopf_basis.png',
+            // Maske ERSETZT den Kopf (deckt ihn komplett ab), statt ihn zu überlagern - wie im
+            // ursprünglichen Ebenen-Konzept vorgesehen. Bisher nur Qualitätsstufe 1 ("Märzen-
+            // Loavn") als echtes Bild vorhanden; 2/3 fallen (noch) auf den Kopf zurück.
+            maske: { 1: 'img/avatar/maerzen_loavn.png' },
+        },
         weiblich: { body: 'img/avatar/basis_koerper_w.png', head: 'img/avatar/kopf_basis_w.png' },
     };
 
-    function buildAvatarMarkup(gender, hasMaske, hasFell) {
+    /** Höchste besessene Maske-Qualitätsstufe, oder 0 wenn keine Maske vorhanden ist. */
+    function bestMaskeQuality(list, kindMap) {
+        let best = 0;
+        (list || []).forEach(e => {
+            const kind = e.type || kindMap[e.equipmentTypeId];
+            if (kind === 'maske' && e.qualityLevel > best) best = e.qualityLevel;
+        });
+        return best;
+    }
+
+    function buildAvatarMarkup(gender, maskeQuality, hasFell) {
         const real = REAL_AVATAR_ASSETS[gender];
         if (real) {
-            // Maske/Fell haben noch keine echten Bild-Layer - bis die da sind, zeigt der echte
-            // Avatar immer Körper+Kopf, der Ausrüstungsstand steht daneben als Text (siehe
+            // Fell hat noch kein echtes Bild-Layer - bis es da ist, bleibt der Körper
+            // unverändert, der Ausrüstungsstand steht daneben als Text (siehe
             // renderOnboarding/renderVereinTab), statt etwas Unpassendes zu überlagern.
+            const maskeSrc = real.maske && real.maske[maskeQuality];
+            const headLayer = maskeSrc
+                ? `<img class="avatar-real-layer" src="${maskeSrc}" alt="">`
+                : `<img class="avatar-real-layer" src="${real.head}" alt="">`;
+
             return `<div class="avatar-real">
                 <img class="avatar-real-layer" src="${real.body}" alt="">
-                <img class="avatar-real-layer" src="${real.head}" alt="">
+                ${headLayer}
             </div>`;
         }
 
         const base = AVATAR_SVG[gender] || AVATAR_SVG.maennlich;
-        const overlay = (hasFell ? AVATAR_OVERLAY_FELL : '') + (hasMaske ? AVATAR_OVERLAY_MASKE : '');
+        const overlay = (hasFell ? AVATAR_OVERLAY_FELL : '') + (maskeQuality ? AVATAR_OVERLAY_MASKE : '');
         return base.replace('</svg>', overlay + '</svg>');
     }
 
@@ -170,7 +192,7 @@
         const kindMap = typeIdToKindMap();
         el('avatar-display').innerHTML = buildAvatarMarkup(
             state.player.gender,
-            equipmentHasKind(personal.equipment, 'maske', kindMap),
+            bestMaskeQuality(personal.equipment, kindMap),
             equipmentHasKind(personal.equipment, 'fell', kindMap)
         );
         const ready = personal.hasMaskeAndFell;
@@ -240,7 +262,7 @@
         const ownEquipment = (club.equipment || []).filter(e => state.membership && e.assignedMemberId === state.membership.id);
         const avatarMarkup = buildAvatarMarkup(
             state.player.gender,
-            equipmentHasKind(ownEquipment, 'maske', kindMap),
+            bestMaskeQuality(ownEquipment, kindMap),
             equipmentHasKind(ownEquipment, 'fell', kindMap)
         );
 
