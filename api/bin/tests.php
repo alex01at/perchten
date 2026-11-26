@@ -97,11 +97,11 @@ echo "Test 2: Sammel-/Bastel-Schleife - Vereinsgründung erst mit eigener Maske+
 $blockedFound = apiCall('POST', '/api/club/found', ['name' => 'Zu früh'], $alex['token']);
 check($blockedFound['status'] === 403, 'Vereinsgründung ohne Maske+Fell abgelehnt (403)');
 
-// Holz kommt jetzt über das Zirbenholz-Minispiel (eigener Test 9) - hier nur der einfache
-// Klick-Sammler für die übrigen drei Materialien.
-$gatherFell = apiCall('POST', '/api/personal/gather', ['material' => 'fell'], $alex['token']);
-check($gatherFell['status'] === 200, 'Fell gesammelt');
-$gatherAgain = apiCall('POST', '/api/personal/gather', ['material' => 'fell'], $alex['token']);
+// Holz kommt über das Zirbenholz-Minispiel (eigener Test 9), Fell über das Fell-striegeln-
+// Minispiel (eigener Test 10) - hier nur der einfache Klick-Sammler für die übrigen Materialien.
+$gatherMetall = apiCall('POST', '/api/personal/gather', ['material' => 'metall'], $alex['token']);
+check($gatherMetall['status'] === 200, 'Metall gesammelt');
+$gatherAgain = apiCall('POST', '/api/personal/gather', ['material' => 'metall'], $alex['token']);
 check($gatherAgain['status'] === 429, 'Sammeln während Abklingzeit abgelehnt (429)');
 $gatherHolzRejected = apiCall('POST', '/api/personal/gather', ['material' => 'holz'], $alex['token']);
 check($gatherHolzRejected['status'] === 422, 'Holz per einfachem Klick-Sammler abgelehnt (422)');
@@ -353,6 +353,42 @@ check($startTooSoon['status'] === 429, 'Neue Runde während Abklingzeit abgelehn
 
 $holziState = apiCall('GET', '/api/state', null, $holzi['token']);
 check($holziState['body']['personal']['holz'] === 5, 'Nur der perfekte Treffer wurde gutgeschrieben (5 Holz gesamt)');
+
+// --- Test 10: Fell-striegeln-Minispiel ---
+
+echo "Test 10: Fell-striegeln-Minispiel\n";
+$resi = registerPlayer($createdDeviceIds, 'resi');
+
+$finishWithoutRound = apiCall('POST', '/api/personal/fell/finish', ['spotsCleared' => 3], $resi['token']);
+check($finishWithoutRound['status'] === 409, 'Abschluss ohne aktive Runde abgelehnt (409)');
+
+$gatherFellRejected = apiCall('POST', '/api/personal/gather', ['material' => 'fell'], $resi['token']);
+check($gatherFellRejected['status'] === 422, 'Einfacher Klick-Sammler lehnt Fell jetzt ab (422)');
+
+$fellStart1 = apiCall('POST', '/api/personal/fell/start', [], $resi['token']);
+check($fellStart1['status'] === 200 && $fellStart1['body']['spotsTotal'] === 7, 'Fell-Runde gestartet (7 Flecken)');
+
+$invalidCount = apiCall('POST', '/api/personal/fell/finish', ['spotsCleared' => 9], $resi['token']);
+check($invalidCount['status'] === 422, 'Ungültige Fleckenzahl (>7) abgelehnt (422)');
+
+$fellFinish1 = apiCall('POST', '/api/personal/fell/finish', ['spotsCleared' => 7], $resi['token']);
+check($fellFinish1['status'] === 200 && $fellFinish1['body']['bonusApplied'] === true && $fellFinish1['body']['reward'] === 26,
+    'Alle 7 Flecken innerhalb der Zeit ergibt Bonus (7*3=21 + aufgerundete 20% (5) = 26 Fell)');
+
+$pdo->prepare('UPDATE players SET last_fell_round_at = UTC_TIMESTAMP() WHERE device_id = ?')->execute([$resi['deviceId']]);
+$fellStartTooSoon = apiCall('POST', '/api/personal/fell/start', [], $resi['token']);
+check($fellStartTooSoon['status'] === 429, 'Neue Fell-Runde während Abklingzeit abgelehnt (429)');
+
+// Rundenstart per DB weit in die Vergangenheit setzen -> außerhalb von Dauer+Gnadenfrist -> kein
+// Bonus mehr, auch nicht bei vollständiger Zahl.
+$pdo->prepare('UPDATE players SET fell_round_started_at = ?, last_fell_round_at = NULL WHERE device_id = ?')
+    ->execute([microtime(true) - 999, $resi['deviceId']]);
+$fellFinishLate = apiCall('POST', '/api/personal/fell/finish', ['spotsCleared' => 7], $resi['token']);
+check($fellFinishLate['status'] === 200 && $fellFinishLate['body']['bonusApplied'] === false && $fellFinishLate['body']['reward'] === 21,
+    'Abschluss weit nach Rundenende bekommt keinen Bonus mehr (nur 7*3=21 Fell)');
+
+$resiState = apiCall('GET', '/api/state', null, $resi['token']);
+check($resiState['body']['personal']['fell'] === 47, 'Beide Fell-Runden zusammen gutgeschrieben (26+21=47 Fell)');
 
 // --- Aufräumen -------------------------------------------------------------------------------
 

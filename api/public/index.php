@@ -66,6 +66,17 @@ $router->post('/api/personal/chop/swing', function () use ($pdo, $requirePlayer)
     Response::json(GameEngine::swingChop($pdo, (int) $player['id']));
 });
 
+$router->post('/api/personal/fell/start', function () use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    Response::json(GameEngine::startFellRound($pdo, (int) $player['id']));
+});
+
+$router->post('/api/personal/fell/finish', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $spotsCleared = (int) ($body['spotsCleared'] ?? 0);
+    Response::json(GameEngine::finishFellRound($pdo, (int) $player['id'], $spotsCleared));
+});
+
 $router->post('/api/personal/craft', function (array $body) use ($pdo, $requirePlayer) {
     $player = $requirePlayer();
     $equipmentTypeId = (int) ($body['equipmentTypeId'] ?? 0);

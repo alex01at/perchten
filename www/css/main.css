@@ -272,6 +272,15 @@ input {
     gap: 4px;
 }
 .shop-card-icon { font-size: 36px; margin-bottom: 2px; }
+.shop-card-image {
+    width: 100%;
+    max-width: 96px;
+    height: 96px;
+    object-fit: contain;
+    object-position: center top;
+    margin-bottom: 2px;
+    filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.5));
+}
 .shop-card-buy { width: 100%; margin-top: 6px; }
 .shop-card-badge {
     position: absolute;
@@ -442,3 +451,128 @@ input {
 
 .chop-summary { margin-top: 12px; }
 .chop-summary p { color: var(--text); margin-bottom: 10px; }
+
+/* "Fell striegeln"-Minispiel ------------------------------------------------------------------ */
+
+.fell-overlay {
+    position: fixed; inset: 0; z-index: 100;
+    background: rgba(10, 7, 4, 0.75);
+    display: flex; align-items: center; justify-content: center;
+    padding: 16px;
+}
+
+.fell-modal {
+    background: var(--bg-panel);
+    border: 2px solid var(--border);
+    border-radius: 14px;
+    padding: 18px;
+    width: 100%;
+    max-width: 420px;
+    text-align: center;
+}
+.fell-modal h2 { color: var(--accent); margin: 0 0 10px 0; font-size: 18px; }
+
+.fell-hud {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 10px; font-size: 15px;
+}
+.fell-timer { font-weight: 700; color: var(--accent); }
+.fell-clean { color: var(--text-dim); }
+
+.fell-scene {
+    position: relative;
+    width: 100%;
+    max-width: 480px;
+    aspect-ratio: 4 / 5;
+    margin: 0 auto 14px;
+    border-radius: 12px;
+    overflow: hidden;
+    border: 2px solid var(--border);
+    background: var(--bg);
+    touch-action: none;
+    cursor: none;
+}
+.fell-pelt {
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    width: 92%;
+    pointer-events: none;
+    user-select: none;
+}
+.fell-scene.fell-shine .fell-pelt {
+    animation: fell-golden-shine 0.8s ease-out;
+    filter: drop-shadow(0 0 18px #ffd166);
+}
+@keyframes fell-golden-shine {
+    0% { filter: brightness(1); }
+    50% { filter: brightness(1.6) drop-shadow(0 0 24px #ffd166); }
+    100% { filter: brightness(1); }
+}
+
+.fell-spots { position: absolute; inset: 0; }
+.fell-spot {
+    position: absolute;
+    width: 22%;
+    transform: translate(-50%, -50%) rotate(var(--rot)) scale(var(--scale));
+    transition: opacity 0.15s linear;
+    pointer-events: none;
+    user-select: none;
+    filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.5));
+}
+.fell-spot.fell-spot-cleared {
+    animation: fell-spot-pop 0.26s ease-out forwards;
+}
+@keyframes fell-spot-pop {
+    0% { opacity: 1; filter: brightness(1) drop-shadow(0 2px 3px rgba(0, 0, 0, 0.5)); }
+    40% { opacity: 1; filter: brightness(2.2) drop-shadow(0 0 10px #fff2cc); }
+    100% { opacity: 0; transform: translate(-50%, -50%) rotate(var(--rot)) scale(0.2); }
+}
+
+.fell-brush {
+    position: absolute;
+    top: 50%; left: 50%;
+    width: 64px;
+    transform: translate(-50%, -50%) rotate(-20deg);
+    pointer-events: none;
+    user-select: none;
+    opacity: 0;
+    filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.6));
+}
+.fell-brush.fell-brush-active { opacity: 1; }
+
+.fell-particles { position: absolute; inset: 0; pointer-events: none; }
+.fell-particle {
+    position: absolute;
+    width: 5px; height: 5px;
+    border-radius: 50%;
+    background: var(--text-dim);
+    transform: translate(-50%, -50%);
+    animation: fell-particle-fly 0.6s ease-out forwards;
+}
+@keyframes fell-particle-fly {
+    0% { transform: translate(-50%, -50%) rotate(0deg); opacity: 1; }
+    100% {
+        transform: translate(calc(-50% + cos(var(--angle)) * var(--dist)), calc(-50% + sin(var(--angle)) * var(--dist) - 14px)) rotate(90deg);
+        opacity: 0;
+    }
+}
+
+.fell-clear-pop {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    color: #8fe08a;
+    font-weight: 700;
+    font-size: 13px;
+    white-space: nowrap;
+    text-shadow: 0 2px 4px rgba(0, 0, 0, 0.6);
+    animation: fell-clear-pop-rise 0.8s ease-out forwards;
+}
+@keyframes fell-clear-pop-rise {
+    0% { opacity: 0; transform: translate(-50%, -40%) scale(0.8); }
+    20% { opacity: 1; transform: translate(-50%, -60%) scale(1.1); }
+    100% { opacity: 0; transform: translate(-50%, -110%) scale(1); }
+}
+
+.fell-summary { margin-top: 12px; }
+.fell-summary p { color: var(--text); margin-bottom: 10px; }

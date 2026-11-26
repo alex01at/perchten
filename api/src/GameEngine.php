@@ -38,6 +38,19 @@ final class GameEngine
     private const CHOP_GOOD_REWARD = 2;
     private const CHOP_ROUND_COOLDOWN_SECONDS = 15;
 
+    // "Fell striegeln"-Minispiel: 15s Wisch-Runde, 7 Schmutz-Flecken. Anders als beim Hacken gibt
+    // es keine deterministische Formel, aus der sich die Trefferzone server-seitig nachrechnen
+    // ließe (freie Wisch-Bewegung über die Zeit) - der Server erzwingt deshalb nur Rundenfenster
+    // + Cooldown + Höchstbelohnung, vertraut aber der vom Client gemeldeten Anzahl gesäuberter
+    // Flecken (dokumentierte Einschränkung, siehe Projekt-Memory, bewusst in Kauf genommen wie
+    // beim ursprünglichen Minispiel-Konzept, das ohnehin nur lokalen Fortschritt kannte).
+    private const FELL_ROUND_DURATION_SECONDS = 15;
+    private const FELL_ROUND_GRACE_SECONDS = 5;
+    private const FELL_ROUND_COOLDOWN_SECONDS = 20;
+    private const FELL_SPOTS_PER_ROUND = 7;
+    private const FELL_PER_SPOT_REWARD = 3;
+    private const FELL_BONUS_PERCENT = 20;
+
     private static function gameSpeed(): float
     {
         static $config = null;
@@ -187,9 +200,10 @@ final class GameEngine
 
     public static function gatherMaterial(PDO $pdo, int $playerId, string $material): array
     {
-        // Holz kommt jetzt ausschließlich über das Zirbenholz-Spalten-Minispiel
-        // (siehe startChopRound()/swingChop()), nicht mehr über den einfachen Klick-Sammler.
-        if (!in_array($material, ['fell', 'metall', 'pigment'], true)) {
+        // Holz kommt über das Zirbenholz-Spalten-Minispiel (siehe startChopRound()/swingChop()),
+        // Fell über das Fell-striegeln-Minispiel (siehe startFellRound()/finishFellRound()) -
+        // beide nicht mehr über den einfachen Klick-Sammler.
+        if (!in_array($material, ['metall', 'pigment'], true)) {
             Response::error('Unbekanntes Material', 422);
         }
 
@@ -329,6 +343,96 @@ final class GameEngine
             'swingsUsed' => $swingsUsed,
             'swingsLeft' => self::CHOP_SWINGS_PER_ROUND - $swingsUsed,
             'roundOver' => $roundOver,
+        ];
+    }
+
+    public static function startFellRound(PDO $pdo, int $playerId): array
+    {
+        $pdo->beginTransaction();
+
+        try {
+            self::assertNoClubYet($pdo, $playerId);
+
+            $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
+            $stmt->execute([$playerId]);
+            $player = $stmt->fetch();
+
+            // Kein (int)-Cast - gleiche Lektion wie beim Hacken-Cooldown (siehe dort).
+            $cooldown = self::FELL_ROUND_COOLDOWN_SECONDS / self::gameSpeed();
+            if ($player['last_fell_round_at'] !== null) {
+                $readyAt = self::toEpoch($player['last_fell_round_at']) + $cooldown;
+                if (self::now()->getTimestamp() < $readyAt) {
+                    $pdo->rollBack();
+                    Response::error('Noch nicht bereit - warte noch ' . ($readyAt - self::now()->getTimestamp()) . 's', 429);
+                }
+            }
+
+            $startedAt = microtime(true);
+            $pdo->prepare(
+                'UPDATE players SET fell_round_started_at = ?, last_fell_round_at = UTC_TIMESTAMP() WHERE id = ?'
+            )->execute([$startedAt, $playerId]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return [
+            'roundStartedAt' => $startedAt,
+            'serverNow' => microtime(true),
+            'durationSeconds' => self::FELL_ROUND_DURATION_SECONDS,
+            'spotsTotal' => self::FELL_SPOTS_PER_ROUND,
+        ];
+    }
+
+    public static function finishFellRound(PDO $pdo, int $playerId, int $spotsCleared): array
+    {
+        if ($spotsCleared < 0 || $spotsCleared > self::FELL_SPOTS_PER_ROUND) {
+            Response::error('Ungültige Anzahl gesäuberter Flecken', 422);
+        }
+
+        $pdo->beginTransaction();
+
+        try {
+            self::assertNoClubYet($pdo, $playerId);
+
+            $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
+            $stmt->execute([$playerId]);
+            $player = $stmt->fetch();
+
+            if ($player['fell_round_started_at'] === null) {
+                $pdo->rollBack();
+                Response::error('Keine aktive Runde - erst eine neue starten', 409);
+            }
+
+            $elapsed = microtime(true) - (float) $player['fell_round_started_at'];
+            $withinTime = $elapsed <= (self::FELL_ROUND_DURATION_SECONDS + self::FELL_ROUND_GRACE_SECONDS);
+
+            $reward = $spotsCleared * self::FELL_PER_SPOT_REWARD;
+            $bonusApplied = $withinTime && $spotsCleared >= self::FELL_SPOTS_PER_ROUND;
+            if ($bonusApplied) {
+                $reward += (int) ceil($reward * self::FELL_BONUS_PERCENT / 100);
+            }
+
+            $pdo->prepare(
+                'UPDATE players SET fell = fell + ?, fell_round_started_at = NULL WHERE id = ?'
+            )->execute([$reward, $playerId]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return [
+            'reward' => $reward,
+            'spotsCleared' => $spotsCleared,
+            'bonusApplied' => $bonusApplied,
         ];
     }
 

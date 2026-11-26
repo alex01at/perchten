@@ -241,6 +241,11 @@
 
     // Eigener Bildschirm (nicht Teil der Sammel-Vorstufe) - aktuell nur der allgemeine Shop vor
     // dem Verein, später soll derselbe Rahmen auch für einen Vereinsshop genutzt werden.
+    // Echte Artikelgrafiken für Maske+Fell (freigestellt, auf Icon-Größe skaliert) statt Emoji -
+    // die übrigen Ausrüstungsarten haben noch keine echten Bilder, bleiben also vorerst bei Emoji.
+    const SHOP_IMAGE_BY_KIND = {
+        maske: 'img/shop/maske.png', fell: 'img/shop/fell.png',
+    };
     const SHOP_ICON_BY_KIND = {
         maske: '🎭', fell: '🧥', schellen: '🔔', kette: '⛓️', fackel: '🔥',
     };
@@ -268,11 +273,15 @@
                 opt.costPigment ? `${opt.costPigment}🎨` : '',
             ].filter(Boolean).join(' ');
             const owned = ownedCountByType[opt.equipmentTypeId] || 0;
+            const image = SHOP_IMAGE_BY_KIND[opt.kind];
+            const iconMarkup = image
+                ? `<img class="shop-card-image" src="${image}" alt="">`
+                : `<div class="shop-card-icon">${SHOP_ICON_BY_KIND[opt.kind] || '📦'}</div>`;
             const card = document.createElement('div');
             card.className = 'shop-card';
             card.innerHTML = `
                 ${owned > 0 ? `<span class="shop-card-badge">✓ ${owned > 1 ? owned + '×' : ''} Gekauft</span>` : ''}
-                <div class="shop-card-icon">${SHOP_ICON_BY_KIND[opt.kind] || '📦'}</div>
+                ${iconMarkup}
                 <div class="row-title">${escapeHtml(opt.name)}</div>
                 <div class="row-sub">${cost}</div>
                 <button class="btn primary shop-card-buy" data-personal-craft="${opt.equipmentTypeId}">Kaufen</button>
@@ -543,6 +552,11 @@
     el('onboarding-screen').addEventListener('click', async (evt) => {
         if (evt.target.closest('#chop-open-btn')) {
             ChopMinigame.open(() => refresh());
+            return;
+        }
+
+        if (evt.target.closest('#fell-open-btn')) {
+            FellMinigame.open(() => refresh());
             return;
         }
 
