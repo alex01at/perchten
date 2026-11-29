@@ -56,11 +56,11 @@ Im GitHub-Repo unter **Settings → Secrets and variables → Actions → New re
 vier Secrets (Werte stehen in den FTP-Zugangsdaten deines Hosters, NICHT hier im Chat/Repo
 teilen):
 
-| Secret-Name | Wert |
-|---|---|
-| `FTP_SERVER` | FTP(S)-Hostname deines Hosters (z.B. `ftp.internetprofis.at`) |
-| `FTP_USERNAME` | dein FTP-Benutzername |
-| `FTP_PASSWORD` | dein FTP-Passwort |
+| Secret-Name      | Wert                                                                                           |
+| ---------------- | ---------------------------------------------------------------------------------------------- |
+| `FTP_SERVER`     | FTP(S)-Hostname deines Hosters (z.B. `ftp.internetprofis.at`)                                  |
+| `FTP_USERNAME`   | dein FTP-Benutzername                                                                          |
+| `FTP_PASSWORD`   | dein FTP-Passwort                                                                              |
 | `FTP_SERVER_DIR` | Zielordner auf dem Server (der Dokumentenstamm der Subdomain aus Schritt 1, z.B. `/perchten/`) |
 
 ## 6. Deploy auslösen

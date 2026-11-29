@@ -265,6 +265,16 @@
             return;
         }
 
+        const categoryLabels = {
+            produktion: 'Vereins-Grundproduktion',
+            verein: 'Verein',
+            training: 'Training',
+            sammeln: 'Einfacher Klick-Sammler',
+            minispiel_holz: 'Minispiel: Holz spalten',
+            minispiel_fell: 'Minispiel: Fell striegeln',
+            minispiel_schmiede: 'Minispiel: In der Schmiede',
+        };
+
         const byCategory = {};
         data.config.forEach(c => {
             byCategory[c.category] = byCategory[c.category] || [];
@@ -273,13 +283,13 @@
 
         let html = '';
         Object.entries(byCategory).forEach(([category, rows]) => {
-            html += `<h3 class="admin-category-heading">${escapeHtml(category)}</h3>`;
+            html += `<h3 class="admin-category-heading">${escapeHtml(categoryLabels[category] || category)}</h3>`;
             html += '<div class="admin-table-wrap"><table class="admin-table"><thead><tr>' +
-                '<th>Key</th><th>Wert</th><th>Beschreibung</th><th></th></tr></thead><tbody>';
+                '<th>Name</th><th>Wert</th><th>Beschreibung</th><th></th></tr></thead><tbody>';
             rows.forEach(c => {
                 html += `
                     <tr data-config-key="${escapeHtml(c.key)}">
-                        <td>${escapeHtml(c.key)}</td>
+                        <td class="admin-name-cell">${escapeHtml(c.label)}<br><span class="admin-config-key">${escapeHtml(c.key)}</span></td>
                         <td><input type="number" step="any" data-field="value" value="${c.value}"></td>
                         <td class="admin-config-desc">${escapeHtml(c.description)}</td>
                         <td><button class="btn primary admin-save-btn" data-save-config="${escapeHtml(c.key)}">Speichern</button></td>

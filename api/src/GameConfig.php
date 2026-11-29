@@ -42,6 +42,7 @@ final class GameConfig
 
         return array_map(fn ($row) => [
             'key' => $row['config_key'],
+            'label' => $row['label'],
             'value' => (float) $row['value'],
             'category' => $row['category'],
             'description' => $row['description'],
