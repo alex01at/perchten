@@ -21,10 +21,12 @@ jobs:
           # lokale Vorlage mitschicken.
           rsync -a --exclude 'config/config.php' --exclude 'config/config.production.php.example' \
             api/ deploy-staging/api/
-          # www/ komplett übernehmen, aber config.js (Dev-LAN-IP) durch die Produktiv-Variante
-          # ersetzen - config.production.js selbst wird nicht mit hochgeladen.
-          rsync -a --exclude 'config.js' --exclude 'config.production.js' www/ deploy-staging/www/
-          cp www/config.production.js deploy-staging/www/config.js
+          # www/-INHALT direkt in die Staging-WURZEL (nicht nach deploy-staging/www/!) - index.html
+          # etc. müssen im Dokumentenstamm der Subdomain selbst liegen, siehe docs/DEPLOY.md.
+          # config.js (Dev-LAN-IP) wird durch die Produktiv-Variante ersetzt - config.production.js
+          # selbst wird nicht mit hochgeladen.
+          rsync -a --exclude 'config.js' --exclude 'config.production.js' www/ deploy-staging/
+          cp www/config.production.js deploy-staging/config.js
 
       - name: Nach dem Server hochladen (FTPS)
         uses: SamKirkland/FTP-Deploy-Action@v4.3.5
