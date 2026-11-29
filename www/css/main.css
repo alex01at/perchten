@@ -723,3 +723,61 @@ input {
 
 .forge-summary { margin-top: 12px; }
 .forge-summary p { color: var(--text); margin-bottom: 10px; }
+
+/* Farben-Merkspiel ------------------------------------------------------------------------------ */
+
+.cm-overlay {
+    position: fixed; inset: 0; z-index: 100;
+    background: rgba(10, 7, 4, 0.75);
+    display: flex; align-items: center; justify-content: center;
+    padding: 16px;
+}
+.cm-overlay.cm-shake { animation: chop-screen-shake 0.3s; }
+.cm-overlay.cm-shine .cm-pots { animation: fell-golden-shine 0.9s ease-out; }
+
+.cm-modal {
+    background: var(--bg-panel);
+    border: 2px solid var(--border);
+    border-radius: 14px;
+    padding: 18px;
+    width: 100%;
+    max-width: 360px;
+    text-align: center;
+}
+.cm-modal h2 { color: var(--accent); margin: 0 0 10px 0; font-size: 18px; }
+
+.cm-hud {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 18px; font-size: 15px;
+}
+.cm-round { font-weight: 700; color: var(--accent); }
+.cm-status { color: var(--text-dim); min-height: 1.2em; }
+
+.cm-pots {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 14px;
+    margin: 0 auto 10px;
+    max-width: 280px;
+}
+.cm-pot {
+    aspect-ratio: 1;
+    border-radius: 16px;
+    border: 3px solid rgba(0, 0, 0, 0.3);
+    cursor: pointer;
+    opacity: 0.55;
+    transition: opacity 0.12s ease-out, transform 0.1s ease-out;
+    filter: brightness(0.7);
+}
+.cm-pot.cm-pot-lit { opacity: 1; filter: brightness(1.3); box-shadow: 0 0 18px 4px currentColor; }
+.cm-pot.cm-pot-tapped { transform: scale(0.92); }
+
+.cm-color-0 { background: var(--danger); color: var(--danger); }
+.cm-color-1 { background: var(--credits); color: var(--credits); }
+.cm-color-2 { background: var(--success); color: var(--success); }
+.cm-color-3 { background: var(--accent); color: var(--accent); }
+.cm-color-4 { background: #5a8fc7; color: #5a8fc7; }
+.cm-color-5 { background: #a86bc9; color: #a86bc9; }
+
+.cm-summary { margin-top: 12px; }
+.cm-summary p { color: var(--text); margin-bottom: 10px; }

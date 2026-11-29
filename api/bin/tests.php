@@ -99,16 +99,11 @@ $blockedFound = apiCall('POST', '/api/club/found', ['name' => 'Zu früh'], $alex
 check($blockedFound['status'] === 403, 'Vereinsgründung ohne Maske+Fell abgelehnt (403)');
 
 // Holz kommt über das Zirbenholz-Minispiel (eigener Test 9), Fell über das Fell-striegeln-
-// Minispiel (eigener Test 10), Metall über das Schmiede-Minispiel (eigener Test 11) - hier nur
-// der einfache Klick-Sammler für das letzte verbleibende Material.
-$gatherPigment = apiCall('POST', '/api/personal/gather', ['material' => 'pigment'], $alex['token']);
-check($gatherPigment['status'] === 200, 'Pigment gesammelt');
-$gatherAgain = apiCall('POST', '/api/personal/gather', ['material' => 'pigment'], $alex['token']);
-check($gatherAgain['status'] === 429, 'Sammeln während Abklingzeit abgelehnt (429)');
-$gatherHolzRejected = apiCall('POST', '/api/personal/gather', ['material' => 'holz'], $alex['token']);
-check($gatherHolzRejected['status'] === 422, 'Holz per einfachem Klick-Sammler abgelehnt (422)');
-$gatherMetallRejected = apiCall('POST', '/api/personal/gather', ['material' => 'metall'], $alex['token']);
-check($gatherMetallRejected['status'] === 422, 'Metall per einfachem Klick-Sammler abgelehnt (422)');
+// Minispiel (eigener Test 10), Metall über das Schmiede-Minispiel (eigener Test 11), Pigment
+// über das Farben-Merkspiel (eigener Test 14) - kein Material hat mehr einen einfachen
+// Klick-Sammler.
+$gatherGone = apiCall('POST', '/api/personal/gather', ['material' => 'pigment'], $alex['token']);
+check($gatherGone['status'] === 404, 'Einfacher Klick-Sammler-Endpunkt existiert nicht mehr (404)');
 
 // Abklingzeit per DB überspringen statt in jedem Testlauf echt zu warten.
 $pdo->prepare("UPDATE players SET last_gather_at = UTC_TIMESTAMP() - INTERVAL 1 HOUR, holz = 100, fell = 100, metall = 100, pigment = 100
@@ -402,9 +397,6 @@ $resi = registerPlayer($createdDeviceIds, 'resi');
 $finishWithoutRound = apiCall('POST', '/api/personal/fell/finish', ['spotsCleared' => 3], $resi['token']);
 check($finishWithoutRound['status'] === 409, 'Abschluss ohne aktive Runde abgelehnt (409)');
 
-$gatherFellRejected = apiCall('POST', '/api/personal/gather', ['material' => 'fell'], $resi['token']);
-check($gatherFellRejected['status'] === 422, 'Einfacher Klick-Sammler lehnt Fell jetzt ab (422)');
-
 $fellStart1 = apiCall('POST', '/api/personal/fell/start', [], $resi['token']);
 check($fellStart1['status'] === 200 && $fellStart1['body']['spotsTotal'] === 7, 'Fell-Runde gestartet (7 Flecken)');
 
@@ -439,9 +431,6 @@ $hammerWithoutRound = apiCall('POST', '/api/personal/forge/hammer', [], $schmid[
 check($hammerWithoutRound['status'] === 409, 'Hammerschlag ohne aktive Runde abgelehnt (409)');
 $bellowsWithoutRound = apiCall('POST', '/api/personal/forge/bellows', [], $schmid['token']);
 check($bellowsWithoutRound['status'] === 409, 'Blasebalg ohne aktive Runde abgelehnt (409)');
-
-$gatherMetallRejectedAgain = apiCall('POST', '/api/personal/gather', ['material' => 'metall'], $schmid['token']);
-check($gatherMetallRejectedAgain['status'] === 422, 'Einfacher Klick-Sammler lehnt Metall ab (422)');
 
 $forgeStart = apiCall('POST', '/api/personal/forge/start', [], $schmid['token']);
 check($forgeStart['status'] === 200 && $forgeStart['body']['targetMetall'] === 30, 'Schmiede-Runde gestartet (Ziel 30 Metall)');
@@ -519,8 +508,13 @@ check($foundResult['status'] === 200, 'Verein für den Minispiel-Zugriffstest ge
 
 $clubBefore = apiCall('GET', '/api/state', null, $wirtin['token'])['body']['club'];
 
-$pigmentWithClub = apiCall('POST', '/api/personal/gather', ['material' => 'pigment'], $wirtin['token']);
-check($pigmentWithClub['status'] === 200, 'Pigment-Klick-Sammler funktioniert trotz Verein (409 wäre der alte Bug)');
+$colormatchStartWithClub = apiCall('POST', '/api/personal/colormatch/start', [], $wirtin['token']);
+check($colormatchStartWithClub['status'] === 200, 'Farben-Merkspiel startet trotz Verein (409 wäre der alte Bug)');
+// Absichtlich falsch tippen (leere Eingabe statt der ersten Farbe) - einfachster Weg, in einem
+// Zug einen definierten Trostpreis (5) auszulösen, ohne die echte Zufallsfolge zu kennen.
+$colormatchSubmitWithClub = apiCall('POST', '/api/personal/colormatch/submit', ['taps' => [-1]], $wirtin['token']);
+check($colormatchSubmitWithClub['status'] === 200 && $colormatchSubmitWithClub['body']['reward'] === 5,
+    'Farben-Merkspiel trotz Verein gewertet (Trostpreis 5 Pigment bei falschem ersten Tipp)');
 
 $chopStartWithClub = apiCall('POST', '/api/personal/forge/start', [], $wirtin['token']);
 check($chopStartWithClub['status'] === 200, 'Schmiede-Runde startet trotz Verein (409 wäre der alte Bug)');
@@ -629,6 +623,58 @@ check($configHammer['status'] === 200 && $configHammer['body']['targetMetall'] =
 
 // Zurücksetzen, damit die Dev-Session/spätere Testläufe mit dem Standardwert weiterlaufen.
 apiCall('POST', '/api/admin/config/update', ['key' => 'FORGE_TARGET_METALL', 'value' => 30], $adminToken);
+
+// --- Test 14: Farben-Merkspiel ---
+
+echo "Test 14: Farben-Merkspiel\n";
+$farbi = registerPlayer($createdDeviceIds, 'farbi');
+
+$submitWithoutRound = apiCall('POST', '/api/personal/colormatch/submit', ['taps' => [0]], $farbi['token']);
+check($submitWithoutRound['status'] === 409, 'Tipp ohne aktive Runde abgelehnt (409)');
+
+$start1 = apiCall('POST', '/api/personal/colormatch/start', [], $farbi['token']);
+check($start1['status'] === 200 && count($start1['body']['sequence']) === 5 && $start1['body']['roundsTotal'] === 5,
+    'Runde gestartet, Folge mit 5 Farben erhalten');
+$sequence = $start1['body']['sequence'];
+$colorCount = $start1['body']['colorCount'];
+
+$round1 = apiCall('POST', '/api/personal/colormatch/submit', ['taps' => [$sequence[0]]], $farbi['token']);
+check($round1['status'] === 200 && $round1['body']['correct'] === true && $round1['body']['complete'] === false,
+    'Runde 1 korrekt getippt, Spiel läuft weiter');
+
+$round2 = apiCall('POST', '/api/personal/colormatch/submit', ['taps' => [$sequence[0], $sequence[1]]], $farbi['token']);
+check($round2['status'] === 200 && $round2['body']['correct'] === true && $round2['body']['complete'] === false,
+    'Runde 2 korrekt getippt, Spiel läuft weiter');
+
+// Runde 3 absichtlich falsch tippen (dritte Farbe durch eine garantiert andere ersetzen).
+$wrongColor = ($sequence[2] + 1) % $colorCount;
+$round3Wrong = apiCall('POST', '/api/personal/colormatch/submit', ['taps' => [$sequence[0], $sequence[1], $wrongColor]], $farbi['token']);
+check($round3Wrong['status'] === 200 && $round3Wrong['body']['correct'] === false && $round3Wrong['body']['complete'] === true
+    && $round3Wrong['body']['roundsReached'] === 2 && $round3Wrong['body']['reward'] === 5,
+    'Runde 3 falsch getippt - Scheitern nach 2 geschafften Runden, Belohnung 2*2+1*2*1/2=5 (= Trostpreis-Untergrenze)');
+
+$submitAfterOver = apiCall('POST', '/api/personal/colormatch/submit', ['taps' => [0]], $farbi['token']);
+check($submitAfterOver['status'] === 409, 'Tipp nach Rundenende ohne neue Runde abgelehnt (409)');
+
+$pdo->prepare('UPDATE players SET last_colormatch_round_at = UTC_TIMESTAMP() WHERE device_id = ?')->execute([$farbi['deviceId']]);
+$startTooSoon = apiCall('POST', '/api/personal/colormatch/start', [], $farbi['token']);
+check($startTooSoon['status'] === 429, 'Neue Runde während Abklingzeit abgelehnt (429)');
+
+// Abklingzeit per DB überspringen, dann eine Runde komplett fehlerfrei bis zum vollen Erfolg spielen.
+$pdo->prepare('UPDATE players SET last_colormatch_round_at = UTC_TIMESTAMP() - INTERVAL 1 HOUR WHERE device_id = ?')->execute([$farbi['deviceId']]);
+$start2 = apiCall('POST', '/api/personal/colormatch/start', [], $farbi['token']);
+$sequence2 = $start2['body']['sequence'];
+
+$lastResult = null;
+for ($round = 1; $round <= 5; $round++) {
+    $lastResult = apiCall('POST', '/api/personal/colormatch/submit', ['taps' => array_slice($sequence2, 0, $round)], $farbi['token']);
+}
+check($lastResult['status'] === 200 && $lastResult['body']['correct'] === true && $lastResult['body']['complete'] === true
+    && $lastResult['body']['roundsReached'] === 5 && $lastResult['body']['reward'] === 20,
+    'Alle 5 Runden korrekt getippt - voller Erfolg, Belohnung 5*2+1*5*4/2=20 Pigment');
+
+$farbiState = apiCall('GET', '/api/state', null, $farbi['token']);
+check($farbiState['body']['personal']['pigment'] === 25, 'Trostpreis (5) + voller Erfolg (20) = 25 Pigment gesamt');
 
 // --- Aufräumen -------------------------------------------------------------------------------
 

@@ -54,12 +54,6 @@ $router->post('/api/club/apply', function (array $body) use ($pdo, $requirePlaye
     Response::json(GameEngine::applyToClub($pdo, (int) $player['id'], $clubId, $requestedRole));
 });
 
-$router->post('/api/personal/gather', function (array $body) use ($pdo, $requirePlayer) {
-    $player = $requirePlayer();
-    $material = (string) ($body['material'] ?? '');
-    Response::json(GameEngine::gatherMaterial($pdo, (int) $player['id'], $material));
-});
-
 $router->post('/api/personal/chop/start', function () use ($pdo, $requirePlayer) {
     $player = $requirePlayer();
     Response::json(GameEngine::startChopRound($pdo, (int) $player['id']));
@@ -95,6 +89,17 @@ $router->post('/api/personal/forge/bellows', function () use ($pdo, $requirePlay
 $router->post('/api/personal/forge/hammer', function () use ($pdo, $requirePlayer) {
     $player = $requirePlayer();
     Response::json(GameEngine::hammerForge($pdo, (int) $player['id']));
+});
+
+$router->post('/api/personal/colormatch/start', function () use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    Response::json(GameEngine::startColorMatch($pdo, (int) $player['id']));
+});
+
+$router->post('/api/personal/colormatch/submit', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $taps = array_map('intval', $body['taps'] ?? []);
+    Response::json(GameEngine::submitColorMatchRound($pdo, (int) $player['id'], $taps));
 });
 
 $router->post('/api/personal/craft', function (array $body) use ($pdo, $requirePlayer) {

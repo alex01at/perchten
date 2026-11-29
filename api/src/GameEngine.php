@@ -20,12 +20,6 @@ final class GameEngine
     private const TRAINING_SECONDS_PER_LEVEL = 1800;
     private const TRAINING_CREDITS_PER_LEVEL = 50;
 
-    // Vorstufe vor dem Vereinsleben: ein Spieler ohne Verein sammelt selbst Material (mit
-    // Abklingzeit, damit es kein einmaliger Klick ist) und bastelt sich daraus eine einfache
-    // Maske + ein Fell - erst danach darf er einen Verein gründen oder beitreten.
-    private const GATHER_AMOUNT = 5;
-    private const GATHER_COOLDOWN_SECONDS = 20;
-
     // Zirbenholz-spalten-Minispiel: 3 Schläge pro Runde, Trefferzone wird serverseitig aus der
     // seit Rundenstart verstrichenen Zeit berechnet (Sinus-Pendel, 0=ganz links, 100=ganz
     // rechts) - der Client bekommt den Rundenstart zum Nachanimieren, aber NIE Einfluss auf
@@ -75,6 +69,18 @@ final class GameEngine
     private const FORGE_HIT_REWARD_GOOD = 3;
     private const FORGE_HIT_REWARD_OK = 1;
     private const FORGE_TARGET_METALL = 30;
+
+    // "Farben-Merkspiel"-Minispiel: Server generiert die komplette Zufallsfolge beim Start und
+    // speichert sie - voll serverautoritativ, jeder Tipp wird exakt gegen die gespeicherte Folge
+    // geprüft. Die Folge wird dem Client beim Start vollständig mitgegeben (er muss sie ja
+    // ohnehin vorspielen/animieren) - das ist bewusst kein Geheimnis vor dem Spieler, nur die
+    // tatsächliche Wertung (Tipp-Validierung + Belohnung) läuft ausschließlich über den Server.
+    private const COLORMATCH_ROUNDS = 5;
+    private const COLORMATCH_COLOR_COUNT = 4;
+    private const COLORMATCH_REWARD_BASE = 2;
+    private const COLORMATCH_REWARD_STEP = 1;
+    private const COLORMATCH_CONSOLATION_MIN = 5;
+    private const COLORMATCH_ROUND_COOLDOWN_SECONDS = 20;
 
     private static function gameSpeed(): float
     {
@@ -261,49 +267,6 @@ final class GameEngine
         $types = $stmt->fetchAll(PDO::FETCH_COLUMN);
 
         return in_array('maske', $types, true) && in_array('fell', $types, true);
-    }
-
-    public static function gatherMaterial(PDO $pdo, int $playerId, string $material): array
-    {
-        // Holz kommt über das Zirbenholz-Spalten-Minispiel (siehe startChopRound()/swingChop()),
-        // Fell über das Fell-striegeln-Minispiel (siehe startFellRound()/finishFellRound()) -
-        // beide nicht mehr über den einfachen Klick-Sammler.
-        // Metall kommt über das "In der Schmiede"-Minispiel (siehe startForgeRound()/
-        // bellowsForge()/hammerForge()), nicht mehr über den einfachen Klick-Sammler.
-        if (!in_array($material, ['pigment'], true)) {
-            Response::error('Unbekanntes Material', 422);
-        }
-
-        $pdo->beginTransaction();
-
-        try {
-            $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
-            $stmt->execute([$playerId]);
-            $player = $stmt->fetch();
-
-            $cooldownSeconds = GameConfig::get($pdo, 'GATHER_COOLDOWN_SECONDS', self::GATHER_COOLDOWN_SECONDS);
-            $cooldown = (int) ($cooldownSeconds / self::gameSpeed());
-            if ($player['last_gather_at'] !== null) {
-                $readyAt = self::toEpoch($player['last_gather_at']) + $cooldown;
-                if (self::now()->getTimestamp() < $readyAt) {
-                    $pdo->rollBack();
-                    Response::error('Noch nicht bereit - warte noch ' . ($readyAt - self::now()->getTimestamp()) . 's', 429);
-                }
-            }
-
-            $gatherAmount = (int) GameConfig::get($pdo, 'GATHER_AMOUNT', self::GATHER_AMOUNT);
-            $pdo->prepare('UPDATE players SET last_gather_at = UTC_TIMESTAMP() WHERE id = ?')->execute([$playerId]);
-            self::creditResource($pdo, $playerId, $material, $gatherAmount);
-
-            $pdo->commit();
-        } catch (Throwable $e) {
-            if ($pdo->inTransaction()) {
-                $pdo->rollBack();
-            }
-            throw $e;
-        }
-
-        return ['status' => 'ok'];
     }
 
     private static function chopPosition(PDO $pdo, float $elapsedSeconds): float
@@ -672,6 +635,131 @@ final class GameEngine
             'targetMetall' => $targetMetall,
             'roundOver' => $roundOver,
         ];
+    }
+
+    /** Summe der Belohnungen für die ersten $roundsCompleted Runden (Runde 1 = base, +step je weitere Runde). */
+    private static function colormatchCumulativeReward(PDO $pdo, int $roundsCompleted): int
+    {
+        $base = GameConfig::get($pdo, 'COLORMATCH_REWARD_BASE', self::COLORMATCH_REWARD_BASE);
+        $step = GameConfig::get($pdo, 'COLORMATCH_REWARD_STEP', self::COLORMATCH_REWARD_STEP);
+
+        // Summe von (base + step*(i-1)) für i=1..n = n*base + step*n*(n-1)/2.
+        return (int) ($roundsCompleted * $base + $step * $roundsCompleted * ($roundsCompleted - 1) / 2);
+    }
+
+    public static function startColorMatch(PDO $pdo, int $playerId): array
+    {
+        $pdo->beginTransaction();
+
+        try {
+            $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
+            $stmt->execute([$playerId]);
+            $player = $stmt->fetch();
+
+            // Kein (int)-Cast - gleiche Lektion wie bei den anderen Minispiel-Cooldowns.
+            $cooldown = GameConfig::get($pdo, 'COLORMATCH_ROUND_COOLDOWN_SECONDS', self::COLORMATCH_ROUND_COOLDOWN_SECONDS) / self::gameSpeed();
+            if ($player['last_colormatch_round_at'] !== null) {
+                $readyAt = self::toEpoch($player['last_colormatch_round_at']) + $cooldown;
+                if (self::now()->getTimestamp() < $readyAt) {
+                    $pdo->rollBack();
+                    Response::error('Noch nicht bereit - warte noch ' . ($readyAt - self::now()->getTimestamp()) . 's', 429);
+                }
+            }
+
+            $rounds = (int) GameConfig::get($pdo, 'COLORMATCH_ROUNDS', self::COLORMATCH_ROUNDS);
+            $colorCount = (int) GameConfig::get($pdo, 'COLORMATCH_COLOR_COUNT', self::COLORMATCH_COLOR_COUNT);
+
+            $sequence = [];
+            for ($i = 0; $i < $rounds; $i++) {
+                $sequence[] = random_int(0, $colorCount - 1);
+            }
+
+            $pdo->prepare(
+                'UPDATE players SET colormatch_sequence = ?, colormatch_round = 0, last_colormatch_round_at = UTC_TIMESTAMP() WHERE id = ?'
+            )->execute([implode(',', $sequence), $playerId]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return [
+            // Komplett mitgegeben, nicht nur Runde 1 - der Client muss die wachsende Folge
+            // sowieso vorspielen/animieren, das ist kein Geheimnis vor dem Spieler (siehe
+            // Kommentar bei den Konstanten oben). Die tatsächliche WERTUNG prüft trotzdem
+            // ausschließlich der Server (submitColorMatchRound()).
+            'sequence' => $sequence,
+            'roundsTotal' => $rounds,
+            'colorCount' => $colorCount,
+            'consolationMin' => (int) GameConfig::get($pdo, 'COLORMATCH_CONSOLATION_MIN', self::COLORMATCH_CONSOLATION_MIN),
+        ];
+    }
+
+    public static function submitColorMatchRound(PDO $pdo, int $playerId, array $taps): array
+    {
+        $pdo->beginTransaction();
+
+        try {
+            $stmt = $pdo->prepare('SELECT * FROM players WHERE id = ? FOR UPDATE');
+            $stmt->execute([$playerId]);
+            $player = $stmt->fetch();
+
+            if ($player['colormatch_sequence'] === null) {
+                $pdo->rollBack();
+                Response::error('Keine aktive Runde - erst eine neue starten', 409);
+            }
+
+            $sequence = array_map('intval', explode(',', $player['colormatch_sequence']));
+            $roundsTotal = count($sequence);
+            $alreadyCompleted = (int) $player['colormatch_round'];
+            $attemptingRound = $alreadyCompleted + 1;
+            $expected = array_slice($sequence, 0, $attemptingRound);
+
+            $correct = $taps === $expected;
+            $complete = !$correct || $attemptingRound >= $roundsTotal;
+            $reward = null;
+
+            if (!$complete) {
+                // Runde geschafft, aber noch nicht die letzte - Folge bleibt aktiv, Fortschritt
+                // hochzählen, noch keine Belohnung (die gibt es erst am Ende, ob durch vollen
+                // Erfolg oder Scheitern).
+                $pdo->prepare('UPDATE players SET colormatch_round = ? WHERE id = ?')->execute([$attemptingRound, $playerId]);
+            } else {
+                // Entweder falsch getippt (Scheitern) ODER die letzte Runde korrekt geschafft
+                // (voller Erfolg) - in beiden Fällen endet die Sitzung jetzt und es gibt eine
+                // Belohnung (mindestens den Trostpreis, auch bei Scheitern in Runde 1).
+                $roundsReached = $correct ? $attemptingRound : $alreadyCompleted;
+                $consolationMin = (int) GameConfig::get($pdo, 'COLORMATCH_CONSOLATION_MIN', self::COLORMATCH_CONSOLATION_MIN);
+                $reward = max($consolationMin, self::colormatchCumulativeReward($pdo, $roundsReached));
+
+                $pdo->prepare('UPDATE players SET colormatch_sequence = NULL, colormatch_round = 0 WHERE id = ?')
+                    ->execute([$playerId]);
+                self::creditResource($pdo, $playerId, 'pigment', $reward);
+            }
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        $result = [
+            'correct' => $correct,
+            'complete' => $complete,
+            'round' => $attemptingRound,
+            'roundsTotal' => $roundsTotal,
+        ];
+        if ($complete) {
+            $result['roundsReached'] = $roundsReached;
+            $result['reward'] = $reward;
+        }
+
+        return $result;
     }
 
     /** Vor dem ersten Verein nur einfache Qualität - die Werkstatt-Upgrades kommen erst mit dem Verein. */
@@ -1311,11 +1399,6 @@ final class GameEngine
         );
         $equipmentStmt->execute([$playerId]);
 
-        $cooldown = (int) (GameConfig::get($pdo, 'GATHER_COOLDOWN_SECONDS', self::GATHER_COOLDOWN_SECONDS) / self::gameSpeed());
-        $readyAt = $playerRow['last_gather_at'] !== null
-            ? self::toEpoch($playerRow['last_gather_at']) + $cooldown
-            : 0;
-
         $result['role'] = null;
         $result['clubs'] = self::listClubs($pdo)['clubs'];
         $result['personal'] = [
@@ -1323,7 +1406,6 @@ final class GameEngine
             'fell' => (int) $playerRow['fell'],
             'metall' => (int) $playerRow['metall'],
             'pigment' => (int) $playerRow['pigment'],
-            'gatherReadyAt' => $readyAt,
             'equipment' => array_map(fn ($e) => [
                 'id' => (int) $e['id'],
                 'equipmentTypeId' => (int) $e['equipment_type_id'],

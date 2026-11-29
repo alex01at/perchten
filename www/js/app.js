@@ -221,11 +221,6 @@
         el('p-metall').textContent = personal.metall;
         el('p-pigment').textContent = personal.pigment;
 
-        const gatherReady = Date.now() / 1000 >= personal.gatherReadyAt;
-        document.querySelectorAll('[data-gather]').forEach(btn => {
-            btn.disabled = !gatherReady;
-        });
-
         el('club-choice-panel').classList.toggle('hidden', !ready);
         renderShop();
 
@@ -397,7 +392,7 @@
                     <button class="btn" id="chop-open-btn">🪓 Holz spalten</button>
                     <button class="btn" id="fell-open-btn">🦫 Fell striegeln</button>
                     <button class="btn" id="forge-open-btn">⚒️ In der Schmiede</button>
-                    <button class="btn" data-gather="pigment">🎨 Pigment sammeln</button>
+                    <button class="btn" id="colormatch-open-btn">🎨 Farben-Merkspiel</button>
                 </div>
             </div>
         `;
@@ -593,14 +588,8 @@
             return true;
         }
 
-        const gatherBtn = evt.target.closest('[data-gather]');
-        if (gatherBtn) {
-            try {
-                await Api.post('/personal/gather', { material: gatherBtn.dataset.gather });
-                await refresh();
-            } catch (e) {
-                showToast(e.message || 'Noch nicht bereit');
-            }
+        if (evt.target.closest('#colormatch-open-btn')) {
+            ColorMatchMinigame.open(() => refresh());
             return true;
         }
 
