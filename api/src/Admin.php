@@ -194,4 +194,49 @@ final class Admin
 
         return ['status' => 'ok'];
     }
+
+    // --- Ankündigungen (werden allen Spielern über /api/state angezeigt) --------------------
+
+    private const ANNOUNCEMENT_TITLE_MAX_LENGTH = 120;
+    private const ANNOUNCEMENT_BODY_MAX_LENGTH = 2000;
+
+    public static function listAnnouncements(PDO $pdo): array
+    {
+        $stmt = $pdo->query('SELECT * FROM announcements ORDER BY id DESC');
+
+        return ['announcements' => array_map(fn ($a) => [
+            'id' => (int) $a['id'],
+            'title' => $a['title'],
+            'body' => $a['body'],
+            'createdAt' => $a['created_at'],
+        ], $stmt->fetchAll())];
+    }
+
+    public static function createAnnouncement(PDO $pdo, string $title, string $body): array
+    {
+        $title = trim($title);
+        $body = trim($body);
+        if ($title === '' || mb_strlen($title) > self::ANNOUNCEMENT_TITLE_MAX_LENGTH) {
+            Response::error('Titel ist leer oder zu lang (max. ' . self::ANNOUNCEMENT_TITLE_MAX_LENGTH . ' Zeichen)', 422);
+        }
+        if ($body === '' || mb_strlen($body) > self::ANNOUNCEMENT_BODY_MAX_LENGTH) {
+            Response::error('Text ist leer oder zu lang (max. ' . self::ANNOUNCEMENT_BODY_MAX_LENGTH . ' Zeichen)', 422);
+        }
+
+        $pdo->prepare('INSERT INTO announcements (title, body) VALUES (?, ?)')->execute([$title, $body]);
+
+        return ['status' => 'ok'];
+    }
+
+    public static function deleteAnnouncement(PDO $pdo, int $id): array
+    {
+        $stmt = $pdo->prepare('DELETE FROM announcements WHERE id = ?');
+        $stmt->execute([$id]);
+
+        if ($stmt->rowCount() === 0) {
+            Response::error('Ankündigung nicht gefunden', 404);
+        }
+
+        return ['status' => 'ok'];
+    }
 }

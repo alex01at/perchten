@@ -78,6 +78,7 @@
         if (tab === 'clubs') loadClubs();
         if (tab === 'catalog') loadCatalog();
         if (tab === 'config') loadConfig();
+        if (tab === 'announcements') loadAnnouncements();
     }
 
     function escapeHtml(str) {
@@ -312,6 +313,70 @@
         }
     }
 
+    // --- Nachrichten (Ankündigungen, werden allen Spielern im Spiel angezeigt) -----------------
+
+    async function loadAnnouncements() {
+        const panel = el('admin-tab-announcements');
+        panel.innerHTML = '<p class="hint">Lädt…</p>';
+        let data;
+        try {
+            data = await adminFetch('/admin/announcements');
+        } catch (e) {
+            panel.innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`;
+            return;
+        }
+
+        let html = `
+            <div class="admin-announcement-form">
+                <input id="admin-announcement-title" type="text" maxlength="120" placeholder="Titel">
+                <textarea id="admin-announcement-body" maxlength="2000" placeholder="Text"></textarea>
+                <button class="btn primary" id="admin-announcement-create-btn">Veröffentlichen</button>
+            </div>
+        `;
+
+        html += '<div class="admin-table-wrap"><table class="admin-table"><thead><tr>' +
+            '<th>Erstellt</th><th>Titel</th><th>Text</th><th></th></tr></thead><tbody>';
+        data.announcements.forEach(a => {
+            html += `
+                <tr data-announcement-id="${a.id}">
+                    <td data-label="Erstellt">${escapeHtml(a.createdAt)}</td>
+                    <td class="admin-name-cell" data-label="Titel">${escapeHtml(a.title)}</td>
+                    <td class="admin-config-desc" data-label="Text">${escapeHtml(a.body)}</td>
+                    <td data-label=""><button class="btn danger admin-danger-btn" data-delete-announcement="${a.id}">Löschen</button></td>
+                </tr>
+            `;
+        });
+        html += '</tbody></table></div>';
+        panel.innerHTML = html;
+    }
+
+    async function createAnnouncement() {
+        const title = el('admin-announcement-title').value.trim();
+        const body = el('admin-announcement-body').value.trim();
+        if (!title || !body) {
+            showToast('Titel und Text ausfüllen');
+            return;
+        }
+        try {
+            await adminFetch('/admin/announcements/create', { method: 'POST', body: { title, body } });
+            showToast('Veröffentlicht');
+            loadAnnouncements();
+        } catch (e) {
+            showToast(e.message);
+        }
+    }
+
+    async function deleteAnnouncement(id) {
+        if (!confirm('Diese Ankündigung wirklich löschen?')) return;
+        try {
+            await adminFetch('/admin/announcements/delete', { method: 'POST', body: { id } });
+            showToast('Gelöscht');
+            loadAnnouncements();
+        } catch (e) {
+            showToast(e.message);
+        }
+    }
+
     // --- Events --------------------------------------------------------------
 
     el('admin-login-submit').addEventListener('click', async () => {
@@ -361,6 +426,15 @@
     el('admin-tab-config').addEventListener('click', evt => {
         const saveBtn = evt.target.closest('[data-save-config]');
         if (saveBtn) saveConfig(saveBtn.dataset.saveConfig, saveBtn.closest('tr'));
+    });
+
+    el('admin-tab-announcements').addEventListener('click', evt => {
+        if (evt.target.closest('#admin-announcement-create-btn')) {
+            createAnnouncement();
+            return;
+        }
+        const deleteBtn = evt.target.closest('[data-delete-announcement]');
+        if (deleteBtn) deleteAnnouncement(parseInt(deleteBtn.dataset.deleteAnnouncement, 10));
     });
 
     if (getToken()) {

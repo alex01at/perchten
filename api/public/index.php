@@ -142,6 +142,18 @@ $router->post('/api/events/apply', function (array $body) use ($pdo, $requirePla
     Response::json(GameEngine::applyToEvent($pdo, (int) $player['id'], $eventId));
 });
 
+$router->post('/api/club/chat/send', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $text = (string) ($body['body'] ?? '');
+    Response::json(GameEngine::sendClubChatMessage($pdo, (int) $player['id'], $text));
+});
+
+$router->get('/api/club/chat/messages', function () use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $afterId = (int) ($_GET['afterId'] ?? 0);
+    Response::json(GameEngine::listClubChatMessages($pdo, (int) $player['id'], $afterId));
+});
+
 // --- Admin-Panel (www/admin.html) - eigene Auth, siehe AdminAuth.php -------------------------
 
 $router->post('/api/admin/login', function (array $body) use ($pdo) {
@@ -199,6 +211,21 @@ $router->post('/api/admin/config/update', function (array $body) use ($pdo, $req
     $value = (float) ($body['value'] ?? 0);
     GameConfig::update($pdo, $key, $value);
     Response::json(['status' => 'ok']);
+});
+
+$router->get('/api/admin/announcements', function () use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(Admin::listAnnouncements($pdo));
+});
+
+$router->post('/api/admin/announcements/create', function (array $body) use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(Admin::createAnnouncement($pdo, (string) ($body['title'] ?? ''), (string) ($body['body'] ?? '')));
+});
+
+$router->post('/api/admin/announcements/delete', function (array $body) use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(Admin::deleteAnnouncement($pdo, (int) ($body['id'] ?? 0)));
 });
 
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);

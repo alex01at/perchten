@@ -236,6 +236,73 @@ final class GameEngine
         return $membership !== false ? (int) $membership['club_id'] : null;
     }
 
+    // --- Vereinschat (Polling statt WebSocket, passt zur restlichen REST-Architektur) --------
+
+    private const CLUB_CHAT_PAGE_SIZE = 50;
+    private const CLUB_CHAT_BODY_MAX_LENGTH = 500;
+
+    public static function sendClubChatMessage(PDO $pdo, int $playerId, string $body): array
+    {
+        $clubId = self::findPlayerClubId($pdo, $playerId);
+        if ($clubId === null) {
+            Response::error('Du bist in keinem Verein', 403);
+        }
+
+        $body = trim($body);
+        if ($body === '' || mb_strlen($body) > self::CLUB_CHAT_BODY_MAX_LENGTH) {
+            Response::error('Nachricht ist leer oder zu lang (max. ' . self::CLUB_CHAT_BODY_MAX_LENGTH . ' Zeichen)', 422);
+        }
+
+        $pdo->prepare('INSERT INTO club_chat_messages (club_id, player_id, body) VALUES (?, ?, ?)')
+            ->execute([$clubId, $playerId, $body]);
+
+        return ['status' => 'ok'];
+    }
+
+    /** @param int $afterId nur Nachrichten mit höherer ID (fürs Nachladen beim Polling) */
+    public static function listClubChatMessages(PDO $pdo, int $playerId, int $afterId): array
+    {
+        $clubId = self::findPlayerClubId($pdo, $playerId);
+        if ($clubId === null) {
+            Response::error('Du bist in keinem Verein', 403);
+        }
+
+        $stmt = $pdo->prepare(
+            'SELECT m.id, m.player_id, p.username, m.body, m.created_at FROM club_chat_messages m
+             JOIN players p ON p.id = m.player_id
+             WHERE m.club_id = ? AND m.id > ?
+             ORDER BY m.id ASC
+             LIMIT ' . self::CLUB_CHAT_PAGE_SIZE
+        );
+        $stmt->execute([$clubId, $afterId]);
+
+        return ['messages' => array_map(fn ($m) => [
+            'id' => (int) $m['id'],
+            'playerId' => (int) $m['player_id'],
+            'username' => $m['username'],
+            'body' => $m['body'],
+            'createdAt' => self::toEpoch($m['created_at']),
+        ], $stmt->fetchAll())];
+    }
+
+    // --- Admin-Ankündigungen --------------------------------------------------------------
+
+    private const ANNOUNCEMENTS_LIMIT = 5;
+
+    /** Neueste Ankündigungen für ALLE Spieler, unabhängig vom Vereinsstatus - Teil von state(). */
+    private static function listActiveAnnouncements(PDO $pdo): array
+    {
+        $stmt = $pdo->prepare('SELECT * FROM announcements ORDER BY id DESC LIMIT ' . self::ANNOUNCEMENTS_LIMIT);
+        $stmt->execute();
+
+        return array_map(fn ($a) => [
+            'id' => (int) $a['id'],
+            'title' => $a['title'],
+            'body' => $a['body'],
+            'createdAt' => self::toEpoch($a['created_at']),
+        ], $stmt->fetchAll());
+    }
+
     /**
      * Schreibt eine Minispiel-/Sammel-Belohnung gut - in den eigenen Vorrat, solange der Spieler
      * noch keinen Verein hat, danach direkt in den gemeinsamen Rohstoff-Pool des Vereins (macht
@@ -1350,6 +1417,7 @@ final class GameEngine
             'player' => ['id' => $playerId, 'username' => $player['username'], 'gender' => $player['gender']],
             'openEvents' => self::listOpenEvents($pdo)['events'],
             'equipmentCatalog' => self::equipmentCatalog($pdo)['equipmentCatalog'],
+            'announcements' => self::listActiveAnnouncements($pdo),
         ];
 
         $club = self::findClubAsObmann($pdo, $playerId);

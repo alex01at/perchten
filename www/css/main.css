@@ -340,6 +340,72 @@ input {
 }
 .toast.visible { opacity: 1; }
 
+/* --- Admin-Ankündigung --- */
+#announcement-banner {
+    position: sticky;
+    top: 0;
+    z-index: 60;
+    background: var(--accent-dim);
+    color: var(--text);
+    padding: 10px 36px 10px 14px;
+    font-size: 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+#announcement-banner strong { color: var(--text); font-size: 13px; }
+#announcement-dismiss-btn {
+    position: absolute;
+    top: 6px;
+    right: 8px;
+    background: none;
+    border: none;
+    color: var(--text);
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 4px 8px;
+}
+
+/* --- Vereinschat --- */
+.chat-messages {
+    max-height: 220px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 10px;
+    padding-right: 2px;
+}
+.chat-msg {
+    background: var(--bg-panel-raised);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 6px 10px;
+    font-size: 13px;
+    max-width: 85%;
+    align-self: flex-start;
+}
+.chat-msg.own { align-self: flex-end; border-color: var(--accent-dim); }
+.chat-msg-author {
+    display: block;
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 600;
+    margin-bottom: 2px;
+}
+.chat-msg-body { color: var(--text); word-break: break-word; }
+.chat-input-row { display: flex; gap: 8px; }
+.chat-input-row input {
+    flex: 1;
+    background: var(--bg-panel-raised);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 14px;
+}
+
 /* --- Zirbenholz-spalten-Minispiel --- */
 .chop-overlay {
     position: fixed; inset: 0; z-index: 100;

@@ -676,6 +676,74 @@ check($lastResult['status'] === 200 && $lastResult['body']['correct'] === true &
 $farbiState = apiCall('GET', '/api/state', null, $farbi['token']);
 check($farbiState['body']['personal']['pigment'] === 25, 'Trostpreis (5) + voller Erfolg (20) = 25 Pigment gesamt');
 
+// --- Test 15: Vereinschat ---
+
+echo "Test 15: Vereinschat\n";
+
+// $adminClubOwner/$adminClubId stammen aus Test 13 - dort bereits ein eigens für Tests
+// gegründeter Verein, nicht irgendein echter Verein aus der Dev-DB (siehe Kommentar dort).
+$chatOutsider = registerPlayer($createdDeviceIds, 'chatoutsider');
+$chatNoClub = apiCall('POST', '/api/club/chat/send', ['body' => 'Hallo'], $chatOutsider['token']);
+check($chatNoClub['status'] === 403, 'Chat-Nachricht ohne Verein abgelehnt (403)');
+
+$chatTooLong = apiCall('POST', '/api/club/chat/send', ['body' => str_repeat('x', 501)], $adminClubOwner['token']);
+check($chatTooLong['status'] === 422, 'Zu lange Chat-Nachricht abgelehnt (422)');
+
+$chatSend1 = apiCall('POST', '/api/club/chat/send', ['body' => 'Servus zusammen'], $adminClubOwner['token']);
+check($chatSend1['status'] === 200, 'Erste Chat-Nachricht gesendet');
+
+$chatMember = registerPlayer($createdDeviceIds, 'chatmember');
+giveStarterGear($pdo, $chatMember['deviceId']);
+apiCall('POST', '/api/club/apply', ['clubId' => $adminClubId, 'requestedRole' => 'treiber'], $chatMember['token']);
+$chatApplications = apiCall('GET', '/api/state', null, $adminClubOwner['token'])['body']['applications'];
+apiCall('POST', '/api/club/applications/decide', ['applicationId' => $chatApplications[0]['id'], 'accept' => true], $adminClubOwner['token']);
+
+$chatSend2 = apiCall('POST', '/api/club/chat/send', ['body' => 'Willkommen im Verein!'], $chatMember['token']);
+check($chatSend2['status'] === 200, 'Zweites Vereinsmitglied kann ebenfalls chatten');
+
+$chatHistory = apiCall('GET', '/api/club/chat/messages?afterId=0', null, $adminClubOwner['token']);
+check($chatHistory['status'] === 200 && count($chatHistory['body']['messages']) === 2
+    && $chatHistory['body']['messages'][0]['body'] === 'Servus zusammen'
+    && $chatHistory['body']['messages'][1]['body'] === 'Willkommen im Verein!',
+    'Chat-Verlauf enthält beide Nachrichten in Reihenfolge');
+$lastChatId = $chatHistory['body']['messages'][1]['id'];
+
+$chatPollAfter = apiCall('GET', '/api/club/chat/messages?afterId=' . $lastChatId, null, $adminClubOwner['token']);
+check($chatPollAfter['status'] === 200 && count($chatPollAfter['body']['messages']) === 0,
+    'Polling mit afterId der letzten Nachricht liefert keine (alten) Nachrichten erneut');
+
+$chatOutsiderRead = apiCall('GET', '/api/club/chat/messages?afterId=0', null, $chatOutsider['token']);
+check($chatOutsiderRead['status'] === 403, 'Chat-Verlauf für Nicht-Vereinsmitglied abgelehnt (403)');
+
+// --- Test 16: Admin-Ankündigungen ---
+
+echo "Test 16: Admin-Ankündigungen\n";
+
+$annoNoAuth = apiCall('GET', '/api/admin/announcements');
+check($annoNoAuth['status'] === 401, 'Ankündigungen ohne Admin-Token abgelehnt (401)');
+
+$annoCreate = apiCall('POST', '/api/admin/announcements/create',
+    ['title' => 'Testwartung', 'body' => 'Testlauf-Ankündigung, wird am Ende wieder gelöscht.'], $adminToken);
+check($annoCreate['status'] === 200, 'Ankündigung erstellt');
+
+$annoCreateInvalid = apiCall('POST', '/api/admin/announcements/create', ['title' => '', 'body' => 'x'], $adminToken);
+check($annoCreateInvalid['status'] === 422, 'Ankündigung ohne Titel abgelehnt (422)');
+
+$annoList = apiCall('GET', '/api/admin/announcements', null, $adminToken);
+check($annoList['status'] === 200 && $annoList['body']['announcements'][0]['title'] === 'Testwartung',
+    'Admin: Ankündigungsliste enthält die neue Ankündigung (neueste zuerst)');
+$annoId = $annoList['body']['announcements'][0]['id'];
+
+$anyPlayerState = apiCall('GET', '/api/state', null, $farbi['token']);
+check($anyPlayerState['body']['announcements'][0]['id'] === $annoId,
+    'state() liefert die neueste Ankündigung an einen beliebigen Spieler (unabhängig vom Vereinsstatus)');
+
+$annoDelete = apiCall('POST', '/api/admin/announcements/delete', ['id' => $annoId], $adminToken);
+check($annoDelete['status'] === 200, 'Ankündigung gelöscht');
+
+$annoDeleteAgain = apiCall('POST', '/api/admin/announcements/delete', ['id' => $annoId], $adminToken);
+check($annoDeleteAgain['status'] === 404, 'Erneutes Löschen derselben Ankündigung abgelehnt (404)');
+
 // --- Aufräumen -------------------------------------------------------------------------------
 
 if ($createdDeviceIds !== []) {

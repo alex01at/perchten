@@ -3,6 +3,13 @@
     let activeTab = 'verein';
     let selectedGender = 'maennlich';
 
+    // --- Vereinschat (Polling statt WebSocket) --------------------------------
+    let chatMessages = [];
+    let chatLastId = 0;
+    let chatClubId = null;
+    let chatDraft = '';
+    let chatPollTimer = null;
+
     // Einfache, stilisierte Silhouetten statt Fotos/KI-Bildern - bewusst abstrakt, damit sie zur
     // Linien-/Flächen-Optik des restlichen UI passen und nicht wie eingeklebte Fremdbilder wirken
     // (Lehre aus dem gescheiterten Starforge-Sprite-Versuch). Zeigt den "noch ganz normalen
@@ -114,6 +121,38 @@
         setTimeout(() => toast.classList.remove('visible'), 2200);
     }
 
+    // --- Admin-Ankündigung - einmal weggeklickt, merkt sich NUR dieses Gerät die ID (localStorage),
+    // kein serverseitiger Lesestatus nötig für eine reine Info-Durchsage.
+    function dismissedAnnouncementId() {
+        try {
+            return parseInt(localStorage.getItem('pt_dismissed_announcement_id') || '0', 10);
+        } catch (e) {
+            return 0;
+        }
+    }
+
+    function dismissAnnouncement(id) {
+        try {
+            localStorage.setItem('pt_dismissed_announcement_id', String(id));
+        } catch (e) { /* privater Modus o.ä. - Banner käme beim nächsten Laden erneut */ }
+    }
+
+    function renderAnnouncementBanner() {
+        const banner = el('announcement-banner');
+        const latest = (state.announcements || [])[0];
+        if (!latest || latest.id <= dismissedAnnouncementId()) {
+            banner.classList.add('hidden');
+            banner.innerHTML = '';
+            return;
+        }
+        banner.innerHTML = `
+            <strong>${escapeHtml(latest.title)}</strong>
+            <span>${escapeHtml(latest.body)}</span>
+            <button id="announcement-dismiss-btn" aria-label="Schließen">&times;</button>
+        `;
+        banner.classList.remove('hidden');
+    }
+
     function qualityName(level) {
         return { 1: 'einfach', 2: 'geschnitzt', 3: 'meisterhaft' }[level] || ('Q' + level);
     }
@@ -161,6 +200,8 @@
 
     function render() {
         if (!state) return;
+
+        renderAnnouncementBanner();
 
         if (state.role === null) {
             el('login-screen').classList.add('hidden');
@@ -307,7 +348,72 @@
         }
     }
 
+    function stopChatPolling() {
+        if (chatPollTimer) {
+            clearInterval(chatPollTimer);
+            chatPollTimer = null;
+        }
+    }
+
+    function renderChatMessagesInto() {
+        const container = el('club-chat-messages');
+        if (!container) return;
+        container.innerHTML = chatMessages.length > 0
+            ? chatMessages.map(m => `
+                <div class="chat-msg${m.playerId === state.player.id ? ' own' : ''}">
+                    <span class="chat-msg-author">${escapeHtml(m.username)}</span>
+                    <span class="chat-msg-body">${escapeHtml(m.body)}</span>
+                </div>
+            `).join('')
+            : '<p class="hint">Noch keine Nachrichten.</p>';
+        container.scrollTop = container.scrollHeight;
+    }
+
+    async function pollClubChat() {
+        try {
+            const data = await Api.get(`/club/chat/messages?afterId=${chatLastId}`);
+            if (data.messages && data.messages.length > 0) {
+                chatMessages.push(...data.messages);
+                chatLastId = data.messages[data.messages.length - 1].id;
+                renderChatMessagesInto();
+            }
+        } catch (e) { /* Chat ist nicht kritisch - kein Toast bei jedem fehlgeschlagenen Poll */ }
+    }
+
+    function startChatPolling() {
+        stopChatPolling();
+        chatPollTimer = setInterval(pollClubChat, 5000);
+    }
+
+    /** Setzt den Nachrichtenverlauf zurück, wenn der Spieler (nach Austritt/Beitritt) in einem
+        anderen Verein landet - sonst würden Nachrichten des alten Vereins weiter angezeigt. */
+    function ensureChatForClub(clubId) {
+        if (chatClubId === clubId) return;
+        chatClubId = clubId;
+        chatMessages = [];
+        chatLastId = 0;
+        pollClubChat();
+    }
+
+    async function sendClubChatMessage() {
+        const input = el('club-chat-input');
+        if (!input) return;
+        const body = input.value.trim();
+        if (!body) return;
+        input.value = '';
+        chatDraft = '';
+        try {
+            await Api.post('/club/chat/send', { body });
+            await pollClubChat();
+        } catch (e) {
+            showToast(e.message || 'Nachricht konnte nicht gesendet werden');
+        }
+    }
+
     function renderVereinTab() {
+        const existingChatInput = el('club-chat-input');
+        if (existingChatInput) chatDraft = existingChatInput.value;
+
         const club = state.club;
         const kindMap = typeIdToKindMap();
         const ownEquipment = (club.equipment || []).filter(e => state.membership && e.assignedMemberId === state.membership.id);
@@ -368,7 +474,21 @@
         });
         html += '</div>';
 
+        html += `
+            <div class="panel">
+                <h2>Vereinschat</h2>
+                <div class="chat-messages" id="club-chat-messages"></div>
+                <div class="chat-input-row">
+                    <input id="club-chat-input" type="text" maxlength="500" placeholder="Nachricht an den Verein..." value="${escapeHtml(chatDraft)}">
+                    <button class="btn primary" id="club-chat-send-btn">Senden</button>
+                </div>
+            </div>
+        `;
+
         el('tab-verein').innerHTML = html;
+        ensureChatForClub(club.id);
+        renderChatMessagesInto();
+        if (activeTab === 'verein') startChatPolling();
     }
 
     function renderWerkstattTab() {
@@ -525,6 +645,12 @@
         document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
         el('tab-' + tab).classList.add('active');
         document.querySelector(`.nav-btn[data-tab="${tab}"]`).classList.add('active');
+
+        if (tab === 'verein') {
+            startChatPolling();
+        } else {
+            stopChatPolling();
+        }
     }
 
     // --- Events -------------------------------------------------------------
@@ -641,6 +767,11 @@
     });
 
     document.getElementById('tab-content').addEventListener('click', async (evt) => {
+        if (evt.target.closest('#club-chat-send-btn')) {
+            await sendClubChatMessage();
+            return;
+        }
+
         const decideBtn = evt.target.closest('[data-decide]');
         if (decideBtn) {
             try {
@@ -695,6 +826,13 @@
         }
     });
 
+    document.getElementById('tab-content').addEventListener('keydown', async (evt) => {
+        if (evt.target.id === 'club-chat-input' && evt.key === 'Enter') {
+            evt.preventDefault();
+            await sendClubChatMessage();
+        }
+    });
+
     document.getElementById('tab-content').addEventListener('change', async (evt) => {
         const select = evt.target.closest('[data-assign-equipment]');
         if (select) {
@@ -709,6 +847,13 @@
                 showToast(e.message || 'Fehler');
             }
         }
+    });
+
+    el('announcement-banner').addEventListener('click', (evt) => {
+        if (!evt.target.closest('#announcement-dismiss-btn')) return;
+        const latest = (state.announcements || [])[0];
+        if (latest) dismissAnnouncement(latest.id);
+        el('announcement-banner').classList.add('hidden');
     });
 
     // --- Start ----------------------------------------------------------------

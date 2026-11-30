@@ -82,6 +82,25 @@
 
 .admin-danger-btn { padding: 6px 10px; font-size: 12px; white-space: nowrap; }
 
+.admin-announcement-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: 480px;
+    margin-bottom: 18px;
+}
+.admin-announcement-form input,
+.admin-announcement-form textarea {
+    background: var(--bg-panel-raised);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 14px;
+    font-family: inherit;
+}
+.admin-announcement-form textarea { min-height: 80px; resize: vertical; }
+
 /* Spielbalance-Tabelle: feste Spaltenbreiten, sonst zieht sich die (lange) Beschreibungsspalte
    in "auto"-Tabellenlayout beliebig breit und drängt den Speichern-Button bis er optisch im
    Beschreibungstext zu stecken scheint (so gemeldet). */
