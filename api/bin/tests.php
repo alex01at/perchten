@@ -801,6 +801,61 @@ check($eventDelete['status'] === 200, 'Admin: Veranstaltung gelöscht');
 $eventDeleteAgain = apiCall('POST', '/api/admin/events/delete', ['id' => $createdEventId], $adminToken);
 check($eventDeleteAgain['status'] === 404, 'Erneutes Löschen derselben Veranstaltung abgelehnt (404)');
 
+// --- Test 18: Maske-Baukasten (rein kosmetisch) ---
+
+echo "Test 18: Maske-Baukasten\n";
+
+$maskPlayer = registerPlayer($createdDeviceIds, 'maskbaukasten');
+
+$initialState = apiCall('GET', '/api/state', null, $maskPlayer['token']);
+check($initialState['body']['player']['maskHornVariant'] === null
+    && $initialState['body']['player']['maskFacepaintVariant'] === null
+    && $initialState['body']['player']['maskQuality'] === 0,
+    'Frischer Spieler: keine Maske-Variante gesetzt, Maske-Qualität 0 (Legacy-Look)');
+$hornSlotPresent = false;
+$facepaintSlotPresent = false;
+foreach ($initialState['body']['maskVariants'] as $v) {
+    if ($v['slot'] === 'horn') $hornSlotPresent = true;
+    if ($v['slot'] === 'facepaint') $facepaintSlotPresent = true;
+}
+check($hornSlotPresent && $facepaintSlotPresent, 'state() liefert Katalog mit beiden Slots (horn/facepaint)');
+
+$setWithoutMaske = apiCall('POST', '/api/mask/variant', ['slot' => 'horn', 'variantKey' => 'kurz_gerade'], $maskPlayer['token']);
+check($setWithoutMaske['status'] === 403, 'Variante ohne eigene Maske abgelehnt (403)');
+
+$pdo->prepare('UPDATE players SET holz = 100, fell = 100, metall = 100, pigment = 100 WHERE device_id = ?')
+    ->execute([$maskPlayer['deviceId']]);
+apiCall('POST', '/api/personal/craft', ['equipmentTypeId' => 1], $maskPlayer['token']);
+
+$setUnknownSlot = apiCall('POST', '/api/mask/variant', ['slot' => 'ohr', 'variantKey' => 'x'], $maskPlayer['token']);
+check($setUnknownSlot['status'] === 422, 'Unbekannter Slot abgelehnt (422)');
+
+$setUnknownVariant = apiCall('POST', '/api/mask/variant', ['slot' => 'horn', 'variantKey' => 'gibt_es_nicht'], $maskPlayer['token']);
+check($setUnknownVariant['status'] === 404, 'Unbekannte Variante abgelehnt (404)');
+
+$setQ2WithOnlyQ1 = apiCall('POST', '/api/mask/variant', ['slot' => 'facepaint', 'variantKey' => 'zickzack'], $maskPlayer['token']);
+check($setQ2WithOnlyQ1['status'] === 403, 'Q2-Variante bei nur Q1-Maske abgelehnt (403)');
+
+$setHorn = apiCall('POST', '/api/mask/variant', ['slot' => 'horn', 'variantKey' => 'kurz_gerade'], $maskPlayer['token']);
+check($setHorn['status'] === 200, 'Q1-Horn-Variante gesetzt');
+
+$stateAfterSet = apiCall('GET', '/api/state', null, $maskPlayer['token']);
+check($stateAfterSet['body']['player']['maskHornVariant'] === 'kurz_gerade'
+    && $stateAfterSet['body']['player']['maskFacepaintVariant'] === null
+    && $stateAfterSet['body']['player']['maskQuality'] === 1,
+    'state() zeigt gesetzte Horn-Variante, Bemalung weiterhin Legacy, Maske-Qualität 1');
+
+giveStarterGear($pdo, $maskPlayer['deviceId']);
+apiCall('POST', '/api/club/found', ['name' => 'Baukasten-Test-Verein ' . bin2hex(random_bytes(2))], $maskPlayer['token']);
+$stateAfterClub = apiCall('GET', '/api/state', null, $maskPlayer['token']);
+check($stateAfterClub['body']['player']['maskHornVariant'] === 'kurz_gerade',
+    'Horn-Variante bleibt nach Vereinsgründung erhalten (player-Block statt personal-Block)');
+
+$resetHorn = apiCall('POST', '/api/mask/variant', ['slot' => 'horn', 'variantKey' => null], $maskPlayer['token']);
+check($resetHorn['status'] === 200, 'Variante auf Legacy zurückgesetzt');
+$stateAfterReset = apiCall('GET', '/api/state', null, $maskPlayer['token']);
+check($stateAfterReset['body']['player']['maskHornVariant'] === null, 'state() zeigt wieder Legacy-Look nach Reset');
+
 // --- Aufräumen -------------------------------------------------------------------------------
 
 if ($createdDeviceIds !== []) {

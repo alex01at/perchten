@@ -10,6 +10,9 @@
     let chatDraft = '';
     let chatPollTimer = null;
 
+    // --- Maske-Baukasten -------------------------------------------------------
+    let maskPanelOpen = false;
+
     // Einfache, stilisierte Silhouetten statt Fotos/KI-Bildern - bewusst abstrakt, damit sie zur
     // Linien-/Flächen-Optik des restlichen UI passen und nicht wie eingeklebte Fremdbilder wirken
     // (Lehre aus dem gescheiterten Starforge-Sprite-Versuch). Zeigt den "noch ganz normalen
@@ -66,6 +69,47 @@
         weiblich: { body: 'img/avatar/basis_koerper_w.png', head: 'img/avatar/kopf_basis_w.png' },
     };
 
+    // --- Maske-Baukasten (rein kosmetisch) ------------------------------------------------
+    // Erste Varianten sind einfache SVG-Pfade statt Fotos (noch keine fotografischen
+    // Einzel-Ebenen für Hörner/Bemalung vorhanden) - Koordinaten im 550x872-Leinwand-Raster der
+    // Foto-Layer oben. variantKey-Werte müssen exakt zu mask_variants.variant_key in der DB
+    // passen (Migration 013).
+    // Koordinaten per Pixel-Analyse von kopf_basis.png kalibriert (Kopf-Bounding-Box x:200-355,
+    // y:7-180 auf der 550x872-Leinwand). Hörner wachsen seitlich aus der Schläfengegend (nicht
+    // nach oben aus dem Haaransatz - dafür ist praktisch kein Platz, der Foto-Ausschnitt endet
+    // nur ~7px über dem Haar), Bemalung sitzt auf den Wangen (~y:100-170).
+    const MASK_VARIANT_ART = {
+        horn: {
+            kurz_gerade: `<path class="avatar-mask-horn-path" d="M213,72 Q175,55 165,30 Q185,25 195,45 Q205,50 213,72 Z M337,72 Q375,55 385,30 Q365,25 355,45 Q345,50 337,72 Z"/>`,
+            geschwungen: `<path class="avatar-mask-horn-path" d="M210,75 Q150,65 125,35 Q110,15 130,10 Q145,25 150,45 Q165,35 175,55 Q195,55 210,75 Z M340,75 Q400,65 425,35 Q440,15 420,10 Q405,25 400,45 Q385,35 375,55 Q355,55 340,75 Z"/>`,
+            lang_gedreht: `<path class="avatar-mask-horn-path" d="M208,80 Q140,75 100,50 Q70,30 85,10 Q100,20 95,40 Q115,35 120,55 Q140,45 150,60 Q170,55 180,65 Q195,60 208,80 Z M342,80 Q410,75 450,50 Q480,30 465,10 Q450,20 455,40 Q435,35 430,55 Q410,45 400,60 Q380,55 370,65 Q355,60 342,80 Z"/>`,
+        },
+        facepaint: {
+            streifen_schlicht: `<g class="avatar-mask-facepaint-path"><rect x="215" y="100" width="22" height="70" rx="6"/><rect x="313" y="100" width="22" height="70" rx="6"/></g>`,
+            punkte: `<g class="avatar-mask-facepaint-path"><circle cx="222" cy="118" r="14"/><circle cx="222" cy="150" r="14"/><circle cx="328" cy="118" r="14"/><circle cx="328" cy="150" r="14"/></g>`,
+            zickzack: `<path class="avatar-mask-facepaint-path" d="M212,95 L240,120 L212,145 L240,170 M338,95 L310,120 L338,145 L310,170" stroke-width="16" fill="none"/>`,
+        },
+    };
+
+    // Köpfe von männlich/weiblich sitzen unterschiedlich auf der 550x872-Leinwand (per
+    // Pixel-Analyse: männlich Kopf-bbox y:7-180, weiblich y:0-159, ähnliche Mittelachse x) - die
+    // obigen Pfade sind in männlichen Koordinaten entworfen, für weiblich wird reskaliert/
+    // verschoben statt zweiter Pfadsatz.
+    const MASK_OVERLAY_ANCHOR = {
+        maennlich: { tx: 0, ty: 0, s: 1 },
+        weiblich: { tx: 32, ty: -6, s: 0.87 },
+    };
+
+    function buildMaskOverlaySvg(gender, hornVariant, facepaintVariant) {
+        const anchor = MASK_OVERLAY_ANCHOR[gender] || MASK_OVERLAY_ANCHOR.maennlich;
+        const facepaintSvg = (facepaintVariant && MASK_VARIANT_ART.facepaint[facepaintVariant]) || '';
+        const hornSvg = (hornVariant && MASK_VARIANT_ART.horn[hornVariant]) || '';
+        if (!facepaintSvg && !hornSvg) return '';
+        return `<svg class="avatar-real-layer avatar-mask-overlay" viewBox="0 0 550 872">
+            <g transform="translate(${anchor.tx},${anchor.ty}) scale(${anchor.s})">${facepaintSvg}${hornSvg}</g>
+        </svg>`;
+    }
+
     /** Höchste besessene Maske-Qualitätsstufe, oder 0 wenn keine Maske vorhanden ist. */
     function bestMaskeQuality(list, kindMap) {
         let best = 0;
@@ -76,13 +120,75 @@
         return best;
     }
 
-    function buildAvatarMarkup(gender, maskeQuality, hasFell) {
+    const MASK_SLOT_LABEL = { horn: 'Hörner', facepaint: 'Bemalung' };
+
+    /** Button + auf-/zuklappbares Auswahl-Panel, direkt neben dem Avatar eingebettet (siehe
+        renderOnboarding/renderVereinTab) - nur sichtbar, sobald überhaupt eine eigene Maske
+        besessen wird (nichts zum Auswählen sonst). */
+    function buildMaskPickerMarkup() {
+        if (!state.player || state.player.maskQuality < 1) return '';
+
+        const current = { horn: state.player.maskHornVariant, facepaint: state.player.maskFacepaintVariant };
+        const bySlot = { horn: [], facepaint: [] };
+        (state.maskVariants || []).forEach(v => {
+            if (v.minQualityLevel <= state.player.maskQuality) bySlot[v.slot].push(v);
+        });
+
+        const swatchRow = slot => {
+            const noneBtn = `<button class="mask-swatch-btn${!current[slot] ? ' selected' : ''}" data-mask-slot="${slot}" data-mask-variant="">Keine</button>`;
+            const optionBtns = bySlot[slot].map(v => `
+                <button class="mask-swatch-btn${current[slot] === v.variantKey ? ' selected' : ''}" data-mask-slot="${slot}" data-mask-variant="${escapeHtml(v.variantKey)}">${escapeHtml(v.name)}</button>
+            `).join('');
+            return `<div class="mask-picker-row"><span class="mask-picker-label">${MASK_SLOT_LABEL[slot]}</span>${noneBtn}${optionBtns}</div>`;
+        };
+
+        return `
+            <button class="btn mask-picker-toggle-btn" id="mask-picker-toggle-btn">${maskPanelOpen ? 'Maske schließen' : 'Maske gestalten'}</button>
+            <div class="mask-picker-panel${maskPanelOpen ? '' : ' hidden'}" id="mask-picker-panel">
+                ${swatchRow('horn')}
+                ${swatchRow('facepaint')}
+            </div>
+        `;
+    }
+
+    async function handleMaskPickerClicks(evt) {
+        if (evt.target.closest('#mask-picker-toggle-btn')) {
+            maskPanelOpen = !maskPanelOpen;
+            render();
+            return true;
+        }
+
+        const swatchBtn = evt.target.closest('[data-mask-slot]');
+        if (swatchBtn) {
+            try {
+                await Api.post('/mask/variant', {
+                    slot: swatchBtn.dataset.maskSlot,
+                    variantKey: swatchBtn.dataset.maskVariant || null,
+                });
+                await refresh();
+            } catch (e) {
+                showToast(e.message || 'Fehler');
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    function buildAvatarMarkup(gender, maskeQuality, hasFell, hornVariant, facepaintVariant) {
         const real = REAL_AVATAR_ASSETS[gender];
         if (real) {
-            const maskeSrc = real.maske && real.maske[maskeQuality];
+            // "Legacy"-Look (keine Baukasten-Variante gewählt): exakt das bisherige Verhalten -
+            // fotografischer Komplett-Kopftausch falls für Gender/Qualität vorhanden, sonst
+            // nackter Kopf. Sobald mindestens eine Variante gewählt ist, gilt immer der nackte
+            // Kopf + Baukasten-Overlay (auch für Qualität 2/3 und "weiblich", die bisher gar kein
+            // Maskenbild hatten).
+            const isLegacy = !hornVariant && !facepaintVariant;
+            const maskeSrc = isLegacy && real.maske && real.maske[maskeQuality];
             const headLayer = maskeSrc
                 ? `<img class="avatar-real-layer" src="${maskeSrc}" alt="">`
                 : `<img class="avatar-real-layer" src="${real.head}" alt="">`;
+            const overlayLayer = isLegacy ? '' : buildMaskOverlaySvg(gender, hornVariant, facepaintVariant);
             // Fell nur für "männlich" als echtes Bild vorhanden - "weiblich" hat noch kein
             // Fell-Layer, bleibt also vorerst ohne Überlagerung (Ausrüstungsstand steht dann
             // weiterhin als Text daneben, siehe renderOnboarding/renderVereinTab).
@@ -94,6 +200,7 @@
                 <img class="avatar-real-layer" src="${real.body}" alt="">
                 ${fellLayer}
                 ${headLayer}
+                ${overlayLayer}
             </div>`;
         }
 
@@ -249,8 +356,10 @@
         el('avatar-display').innerHTML = buildAvatarMarkup(
             state.player.gender,
             bestMaskeQuality(personal.equipment, kindMap),
-            equipmentHasKind(personal.equipment, 'fell', kindMap)
-        );
+            equipmentHasKind(personal.equipment, 'fell', kindMap),
+            state.player.maskHornVariant,
+            state.player.maskFacepaintVariant
+        ) + buildMaskPickerMarkup();
         const ready = personal.hasMaskeAndFell;
 
         el('onboarding-hint').textContent = ready
@@ -420,8 +529,10 @@
         const avatarMarkup = buildAvatarMarkup(
             state.player.gender,
             bestMaskeQuality(ownEquipment, kindMap),
-            equipmentHasKind(ownEquipment, 'fell', kindMap)
-        );
+            equipmentHasKind(ownEquipment, 'fell', kindMap),
+            state.player.maskHornVariant,
+            state.player.maskFacepaintVariant
+        ) + buildMaskPickerMarkup();
 
         let html = `
             <div class="panel" style="text-align: center;">
@@ -724,6 +835,7 @@
 
     el('onboarding-screen').addEventListener('click', async (evt) => {
         if (await handleMinigameAndGatherClicks(evt)) return;
+        if (await handleMaskPickerClicks(evt)) return;
 
         if (evt.target.closest('#shop-open-btn')) {
             showShop();
@@ -771,6 +883,8 @@
             await sendClubChatMessage();
             return;
         }
+
+        if (await handleMaskPickerClicks(evt)) return;
 
         const decideBtn = evt.target.closest('[data-decide]');
         if (decideBtn) {

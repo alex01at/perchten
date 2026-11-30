@@ -108,6 +108,15 @@ $router->post('/api/personal/craft', function (array $body) use ($pdo, $requireP
     Response::json(GameEngine::personalCraft($pdo, (int) $player['id'], $equipmentTypeId));
 });
 
+$router->post('/api/mask/variant', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    Response::json(GameEngine::setMaskVariant(
+        $pdo, (int) $player['id'],
+        (string) ($body['slot'] ?? ''),
+        isset($body['variantKey']) ? (string) $body['variantKey'] : null
+    ));
+});
+
 $router->post('/api/club/applications/decide', function (array $body) use ($pdo, $requirePlayer) {
     $player = $requirePlayer();
     $applicationId = (int) ($body['applicationId'] ?? 0);

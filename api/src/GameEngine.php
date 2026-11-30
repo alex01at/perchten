@@ -1387,6 +1387,83 @@ final class GameEngine
         ], $stmt->fetchAll())];
     }
 
+    // --- Maske-Baukasten (rein kosmetisch - quality_level bleibt die einzige Mechanik-relevante
+    // Größe für Leistungswert/Shop/Werkstatt/Veranstaltungs-Eignung) -----------------------------
+
+    /**
+     * Höchste eigene Maske-Qualität, egal ob noch unverbunden (player_equipment, vor dem Verein)
+     * oder bereits im Verein der eigenen Mitgliedschaft zugewiesen (club_equipment) - Server-
+     * Äquivalent zu bestMaskeQuality()+ownEquipment-Filter aus app.js, hier für die serverseitige
+     * Validierung der Baukasten-Auswahl.
+     */
+    private static function ownMaskeQuality(PDO $pdo, int $playerId): int
+    {
+        $stmt = $pdo->prepare(
+            'SELECT COALESCE(MAX(q), 0) AS best FROM (
+                SELECT quality_level AS q FROM player_equipment
+                    WHERE player_id = ? AND equipment_type_id IN (SELECT id FROM equipment_types WHERE type = "maske")
+                UNION ALL
+                SELECT ce.quality_level AS q FROM club_equipment ce
+                    JOIN club_members cm ON cm.id = ce.assigned_member_id
+                    WHERE cm.player_id = ? AND ce.equipment_type_id IN (SELECT id FROM equipment_types WHERE type = "maske")
+            ) x'
+        );
+        $stmt->execute([$playerId, $playerId]);
+
+        return (int) $stmt->fetch()['best'];
+    }
+
+    private static function maskVariantAllowed(PDO $pdo, string $slot, string $variantKey, int $ownQuality): bool
+    {
+        $stmt = $pdo->prepare('SELECT min_quality_level FROM mask_variants WHERE slot = ? AND variant_key = ?');
+        $stmt->execute([$slot, $variantKey]);
+        $minQuality = $stmt->fetchColumn();
+
+        return $minQuality !== false && $ownQuality >= (int) $minQuality;
+    }
+
+    public static function maskVariantCatalog(PDO $pdo): array
+    {
+        $stmt = $pdo->query('SELECT * FROM mask_variants ORDER BY slot ASC, sort_order ASC');
+
+        return ['maskVariants' => array_map(fn ($v) => [
+            'id' => (int) $v['id'],
+            'slot' => $v['slot'],
+            'variantKey' => $v['variant_key'],
+            'name' => $v['name'],
+            'minQualityLevel' => (int) $v['min_quality_level'],
+        ], $stmt->fetchAll())];
+    }
+
+    /**
+     * variantKey=null setzt den Slot auf "Legacy" zurück (heutiges Aussehen, kein Overlay).
+     * Validiert slot + Katalog-Existenz + Qualitätsvoraussetzung serverseitig - der Client-
+     * Picker zeigt zwar nur freigeschaltete Optionen, das ersetzt aber keine Server-Prüfung.
+     */
+    public static function setMaskVariant(PDO $pdo, int $playerId, string $slot, ?string $variantKey): array
+    {
+        if (!in_array($slot, ['horn', 'facepaint'], true)) {
+            Response::error('Unbekannter Slot', 422);
+        }
+
+        if ($variantKey !== null) {
+            $ownQuality = self::ownMaskeQuality($pdo, $playerId);
+            $stmt = $pdo->prepare('SELECT 1 FROM mask_variants WHERE slot = ? AND variant_key = ?');
+            $stmt->execute([$slot, $variantKey]);
+            if ($stmt->fetch() === false) {
+                Response::error('Unbekannte Variante', 404);
+            }
+            if (!self::maskVariantAllowed($pdo, $slot, $variantKey, $ownQuality)) {
+                Response::error('Du besitzt keine ausreichende Maske-Qualität für diese Variante', 403);
+            }
+        }
+
+        $column = $slot === 'horn' ? 'mask_horn_variant' : 'mask_facepaint_variant';
+        $pdo->prepare("UPDATE players SET {$column} = ? WHERE id = ?")->execute([$variantKey, $playerId]);
+
+        return ['status' => 'ok'];
+    }
+
     /** Öffentliche Vereinsliste, für einen Spieler ohne eigenen Verein, zum Bewerben. */
     public static function listClubs(PDO $pdo): array
     {
@@ -1413,8 +1490,18 @@ final class GameEngine
         self::resolveDueEvents($pdo);
 
         $playerId = (int) $player['id'];
+        $ownMaskeQuality = self::ownMaskeQuality($pdo, $playerId);
+        $clampMaskVariant = fn (?string $key, string $slot): ?string =>
+            $key !== null && self::maskVariantAllowed($pdo, $slot, $key, $ownMaskeQuality) ? $key : null;
+
         $result = [
-            'player' => ['id' => $playerId, 'username' => $player['username'], 'gender' => $player['gender']],
+            'player' => [
+                'id' => $playerId, 'username' => $player['username'], 'gender' => $player['gender'],
+                'maskHornVariant' => $clampMaskVariant($player['mask_horn_variant'], 'horn'),
+                'maskFacepaintVariant' => $clampMaskVariant($player['mask_facepaint_variant'], 'facepaint'),
+                'maskQuality' => $ownMaskeQuality,
+            ],
+            'maskVariants' => self::maskVariantCatalog($pdo)['maskVariants'],
             'openEvents' => self::listOpenEvents($pdo)['events'],
             'equipmentCatalog' => self::equipmentCatalog($pdo)['equipmentCatalog'],
             'announcements' => self::listActiveAnnouncements($pdo),

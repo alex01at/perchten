@@ -120,6 +120,34 @@ input {
     object-fit: contain;
 }
 
+/* --- Maske-Baukasten (rein kosmetisch) --- */
+.avatar-mask-overlay { pointer-events: none; }
+.avatar-mask-horn-path { fill: #c9b896; stroke: #4a3826; stroke-width: 3; }
+.avatar-mask-facepaint-path { fill: var(--accent); opacity: 0.85; }
+
+.mask-picker-toggle-btn { margin-top: 8px; font-size: 13px; padding: 6px 12px; }
+.mask-picker-panel {
+    margin-top: 10px;
+    text-align: left;
+    background: var(--bg-panel-raised);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px;
+}
+.mask-picker-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.mask-picker-row:last-child { margin-bottom: 0; }
+.mask-picker-label { color: var(--text-dim); font-size: 12px; width: 100%; }
+.mask-swatch-btn {
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 5px 10px;
+    border-radius: 14px;
+    font-size: 12px;
+    cursor: pointer;
+}
+.mask-swatch-btn.selected { background: var(--accent); border-color: var(--accent); color: #1a1208; font-weight: 600; }
+
 .club-list {
     width: 100%;
     max-width: 360px;
