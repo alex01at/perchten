@@ -1486,18 +1486,20 @@ final class GameEngine
             'offsetY' => (float) $t['offset_y'],
             'rotation' => (float) $t['rotation'],
             'scale' => (float) $t['scale'],
+            'color' => $t['color'],
         ], $stmt->fetchAll());
     }
 
     /**
-     * Speichert die freie Platzierung einer Variante für diesen Spieler (pro slot+variantKey
-     * einzeln, siehe Migration 014) - UPSERT statt des sonst üblichen rowExists()-vor-UPDATE-
-     * Musters, weil hier (anders als bei Admin::update*()) bewusst sowohl "neu anlegen" als auch
-     * "überschreiben" im selben Aufruf gewollt sind, nicht nur "vorhandene Zeile ändern".
+     * Speichert die freie Platzierung + (nur bei Bemalung) Farbe einer Variante für diesen
+     * Spieler (pro slot+variantKey einzeln, siehe Migration 014) - UPSERT statt des sonst
+     * üblichen rowExists()-vor-UPDATE-Musters, weil hier (anders als bei Admin::update*()) bewusst
+     * sowohl "neu anlegen" als auch "überschreiben" im selben Aufruf gewollt sind, nicht nur
+     * "vorhandene Zeile ändern".
      */
     public static function setMaskTransform(
         PDO $pdo, int $playerId, string $slot, string $variantKey,
-        float $offsetX, float $offsetY, float $rotation, float $scale
+        float $offsetX, float $offsetY, float $rotation, float $scale, ?string $color
     ): array {
         if (!in_array($slot, ['horn', 'facepaint'], true)) {
             Response::error('Unbekannter Slot', 422);
@@ -1513,6 +1515,17 @@ final class GameEngine
             Response::error('Du besitzt keine ausreichende Maske-Qualität für diese Variante', 403);
         }
 
+        // Farbe gibt es bewusst nur für die Bemalung (Hörner bleiben in fester Holzfarbe) -
+        // für den Hörner-Slot wird eine mitgeschickte Farbe stillschweigend ignoriert statt
+        // einen Fehler zu werfen, einfacher für den Client als ein Sonderfall pro Slot.
+        if ($color !== null) {
+            if ($slot !== 'facepaint') {
+                $color = null;
+            } elseif (!preg_match('/^#[0-9a-fA-F]{6}$/', $color)) {
+                Response::error('Ungültiges Farbformat', 422);
+            }
+        }
+
         $limit = self::MASK_TRANSFORM_OFFSET_LIMIT;
         $offsetX = max(-$limit, min($limit, $offsetX));
         $offsetY = max(-$limit, min($limit, $offsetY));
@@ -1520,11 +1533,11 @@ final class GameEngine
         $scale = max(self::MASK_TRANSFORM_SCALE_MIN, min(self::MASK_TRANSFORM_SCALE_MAX, $scale));
 
         $pdo->prepare(
-            'INSERT INTO player_mask_transforms (player_id, slot, variant_key, offset_x, offset_y, rotation, scale)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
+            'INSERT INTO player_mask_transforms (player_id, slot, variant_key, offset_x, offset_y, rotation, scale, color)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE offset_x = VALUES(offset_x), offset_y = VALUES(offset_y),
-                 rotation = VALUES(rotation), scale = VALUES(scale)'
-        )->execute([$playerId, $slot, $variantKey, $offsetX, $offsetY, $rotation, $scale]);
+                 rotation = VALUES(rotation), scale = VALUES(scale), color = VALUES(color)'
+        )->execute([$playerId, $slot, $variantKey, $offsetX, $offsetY, $rotation, $scale, $color]);
 
         return ['status' => 'ok'];
     }

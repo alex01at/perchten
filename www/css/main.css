@@ -123,7 +123,12 @@ input {
 /* --- Maske-Baukasten (rein kosmetisch) --- */
 .avatar-mask-overlay { pointer-events: none; }
 .avatar-mask-horn-path { fill: #c9b896; stroke: #4a3826; stroke-width: 3; }
-.avatar-mask-facepaint-path { fill: var(--accent); opacity: 0.85; }
+/* KEIN fill hier - die Farbe kommt als inline style von einer umhüllenden Gruppe (siehe
+   maskOverlayGroup() in app.js), damit sie je Spieler wählbar ist. Eine Klassenregel mit fill
+   würde das ererbte inline-style sonst überstimmen (höhere Spezifität als Vererbung). */
+.avatar-mask-facepaint-path { opacity: 0.85; }
+.avatar-mask-base-path { fill: #7a4f22; stroke: #4a3826; stroke-width: 3; opacity: 0.95; }
+.avatar-mask-base-eye { fill: #1a1208; }
 
 .avatar-zoom-wrap { margin: 0 auto; }
 /* Beim Feinjustieren (Regler-Panel offen) zoomt die Vorschau auf den Kopf, statt den ganzen
@@ -190,6 +195,16 @@ input {
     cursor: pointer;
 }
 .mask-swatch-btn.selected { background: var(--accent); border-color: var(--accent); color: #1a1208; font-weight: 600; }
+
+.mask-color-swatch {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: 2px solid var(--border);
+    cursor: pointer;
+    padding: 0;
+}
+.mask-color-swatch.selected { border-color: var(--text); box-shadow: 0 0 0 2px var(--accent); }
 
 .club-list {
     width: 100%;

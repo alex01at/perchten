@@ -111,14 +111,38 @@
     // (siehe MASK_TRANSFORM_DEFAULT) dreht um diesen Punkt, nicht um den Leinwand-Ursprung, sonst
     // würde die Form bei jeder Drehung quer durchs Bild "schwingen" statt sich an Ort zu drehen.
     const MASK_PIVOT = { horn: { x: 277, y: 60 }, facepaint: { x: 277, y: 135 } };
-    const MASK_TRANSFORM_DEFAULT = { offsetX: 0, offsetY: 0, rotation: 0, scale: 1 };
+    const MASK_TRANSFORM_DEFAULT = { offsetX: 0, offsetY: 0, rotation: 0, scale: 1, color: null };
+
+    // Einfache gezeichnete Masken-Grundform (Holzmaske mit zwei Augenlöchern) - wird IMMER
+    // gezeichnet, sobald mindestens eine Baukasten-Variante gewählt ist (also sobald NICHT mehr
+    // der fotografische Legacy-Look gilt). Ohne das sähe man beim Zusammenstellen nur das nackte
+    // Gesicht mit ein paar Hörnern/Farbklecksen daneben statt einer erkennbaren Maske.
+    const MASK_BASE_SVG = `
+        <path class="avatar-mask-base-path" d="M207,20 Q277,0 347,20 Q368,75 347,145 Q277,185 207,145 Q186,75 207,20 Z"/>
+        <ellipse class="avatar-mask-base-eye" cx="243" cy="92" rx="13" ry="9"/>
+        <ellipse class="avatar-mask-base-eye" cx="311" cy="92" rx="13" ry="9"/>
+    `;
+
+    // Farbauswahl für die Bemalung (nur Bemalung - Hörner bleiben in fester Holzfarbe).
+    const MASK_FACEPAINT_DEFAULT_COLOR = '#e2792a';
+    const MASK_FACEPAINT_COLORS = [
+        { hex: '#e2792a', name: 'Orange' },
+        { hex: '#b33a2e', name: 'Rot' },
+        { hex: '#2a2015', name: 'Schwarz' },
+        { hex: '#e8dcc0', name: 'Weiß' },
+        { hex: '#2e4a6b', name: 'Blau' },
+    ];
 
     /** Eine Slot-Ebene (Hörner ODER Bemalung) mit eigenem, frei verschiebbarem/drehbarem/
-        skalierbarem Transform, verschachtelt INNERHALB der festen Gender-Verankerung. */
-    function maskOverlayGroup(variantSvg, pivot, transform) {
+        skalierbarem Transform, verschachtelt INNERHALB der festen Gender-Verankerung. Die Farbe
+        (nur für Bemalung) wird per inline style auf eine umhüllende Gruppe gesetzt - die CSS-Klasse
+        auf den einzelnen Formen setzt dafür bewusst KEIN eigenes fill mehr (siehe main.css),
+        sonst würde das ererbte inline-style von der spezifischeren Klassenregel überstimmt. */
+    function maskOverlayGroup(variantSvg, pivot, transform, fillColor) {
         if (!variantSvg) return '';
         const t = transform || MASK_TRANSFORM_DEFAULT;
-        return `<g transform="translate(${t.offsetX},${t.offsetY}) rotate(${t.rotation},${pivot.x},${pivot.y}) scale(${t.scale})">${variantSvg}</g>`;
+        const content = fillColor ? `<g style="fill:${fillColor}">${variantSvg}</g>` : variantSvg;
+        return `<g transform="translate(${t.offsetX},${t.offsetY}) rotate(${t.rotation},${pivot.x},${pivot.y}) scale(${t.scale})">${content}</g>`;
     }
 
     function buildMaskOverlaySvg(gender, hornVariant, facepaintVariant, hornTransform, facepaintTransform) {
@@ -126,9 +150,11 @@
         const facepaintSvg = (facepaintVariant && MASK_VARIANT_ART.facepaint[facepaintVariant]) || '';
         const hornSvg = (hornVariant && MASK_VARIANT_ART.horn[hornVariant]) || '';
         if (!facepaintSvg && !hornSvg) return '';
+        const facepaintColor = (facepaintTransform && facepaintTransform.color) || MASK_FACEPAINT_DEFAULT_COLOR;
         return `<svg class="avatar-real-layer avatar-mask-overlay" viewBox="0 0 550 872">
             <g transform="translate(${anchor.tx},${anchor.ty}) scale(${anchor.s})">
-                ${maskOverlayGroup(facepaintSvg, MASK_PIVOT.facepaint, facepaintTransform)}
+                ${MASK_BASE_SVG}
+                ${maskOverlayGroup(facepaintSvg, MASK_PIVOT.facepaint, facepaintTransform, facepaintColor)}
                 ${maskOverlayGroup(hornSvg, MASK_PIVOT.horn, hornTransform)}
             </g>
         </svg>`;
@@ -145,14 +171,16 @@
     }
 
     const MASK_SLOT_LABEL = { horn: 'Hörner', facepaint: 'Bemalung' };
+    // Bewusst "Links/Rechts" und "Oben/Unten" statt "Position X/Y" - ein Koordinatensystem
+    // (Achsen, Vorzeichen) ist jungen Spielern nicht zuzumuten, Richtungen sind es.
     const MASK_SLIDER_FIELDS = [
-        { field: 'offsetX', label: 'Position X', min: -150, max: 150, step: 1 },
-        { field: 'offsetY', label: 'Position Y', min: -150, max: 150, step: 1 },
-        { field: 'rotation', label: 'Drehung', min: -180, max: 180, step: 1 },
+        { field: 'offsetX', label: 'Links · Rechts', min: -150, max: 150, step: 1 },
+        { field: 'offsetY', label: 'Oben · Unten', min: -150, max: 150, step: 1 },
+        { field: 'rotation', label: 'Drehen', min: -180, max: 180, step: 1 },
         { field: 'scale', label: 'Größe', min: 0.5, max: 2, step: 0.05 },
     ];
 
-    /** Aktuell wirksames Transform für einen Slot - noch ungespeicherter Regler-Entwurf hat
+    /** Aktuell wirksames Transform für einen Slot - noch ungespeicherter Regler-/Farb-Entwurf hat
         Vorrang, sonst die gespeicherte Platzierung für die GEWÄHLTE Variante dieses Slots, sonst
         der eingebaute Standard (0/0/0/1, siehe MASK_PIVOT-Verankerung). */
     function currentMaskTransform(slot) {
@@ -161,7 +189,7 @@
         if (!variantKey) return null;
         const saved = (state.maskTransforms || []).find(t => t.slot === slot && t.variantKey === variantKey);
         return saved
-            ? { offsetX: saved.offsetX, offsetY: saved.offsetY, rotation: saved.rotation, scale: saved.scale }
+            ? { offsetX: saved.offsetX, offsetY: saved.offsetY, rotation: saved.rotation, scale: saved.scale, color: saved.color }
             : { ...MASK_TRANSFORM_DEFAULT };
     }
 
@@ -215,6 +243,18 @@
             return `<div class="mask-picker-row"><span class="mask-picker-label">${MASK_SLOT_LABEL[slot]}</span>${noneBtn}${optionBtns}</div>`;
         };
 
+        const colorRow = slot => {
+            if (slot !== 'facepaint') return '';
+            const t = currentMaskTransform(slot) || MASK_TRANSFORM_DEFAULT;
+            const activeColor = (t.color || MASK_FACEPAINT_DEFAULT_COLOR).toLowerCase();
+            const swatches = MASK_FACEPAINT_COLORS.map(c => `
+                <button class="mask-color-swatch${activeColor === c.hex.toLowerCase() ? ' selected' : ''}"
+                    style="background:${c.hex}" data-mask-color-slot="${slot}" data-mask-color="${c.hex}"
+                    aria-label="${escapeHtml(c.name)}" title="${escapeHtml(c.name)}"></button>
+            `).join('');
+            return `<div class="mask-picker-row"><span class="mask-picker-label">Farbe</span>${swatches}</div>`;
+        };
+
         const transformEditor = slot => {
             if (!current[slot]) return '';
             const t = currentMaskTransform(slot) || MASK_TRANSFORM_DEFAULT;
@@ -226,6 +266,7 @@
                 </label>
             `).join('');
             return `<div class="mask-transform-editor">
+                ${colorRow(slot)}
                 ${sliders}
                 <div class="btn-row">
                     <button class="btn" data-mask-transform-reset="${slot}">Standard</button>
@@ -269,6 +310,14 @@
         const resetBtn = evt.target.closest('[data-mask-transform-reset]');
         if (resetBtn) {
             maskTransformDraft[resetBtn.dataset.maskTransformReset] = { ...MASK_TRANSFORM_DEFAULT };
+            render();
+            return true;
+        }
+
+        const colorSwatchBtn = evt.target.closest('[data-mask-color-slot]');
+        if (colorSwatchBtn) {
+            const slot = colorSwatchBtn.dataset.maskColorSlot;
+            maskTransformDraft[slot] = { ...(currentMaskTransform(slot) || MASK_TRANSFORM_DEFAULT), color: colorSwatchBtn.dataset.maskColor };
             render();
             return true;
         }

@@ -908,6 +908,35 @@ $stateAfterOverwrite = apiCall('GET', '/api/state', null, $transformPlayer['toke
 check(count($stateAfterOverwrite['body']['maskTransforms']) === 1,
     'Weiterhin genau eine gespeicherte Zeile für horn/kurz_gerade (Upsert statt Duplikat)');
 
+// --- Test 19b: Bemalungs-Farbe ---
+
+echo "Test 19b: Bemalungs-Farbe\n";
+
+$colorOnHorn = apiCall('POST', '/api/mask/transform',
+    ['slot' => 'horn', 'variantKey' => 'kurz_gerade', 'offsetX' => 0, 'offsetY' => 0, 'rotation' => 0, 'scale' => 1, 'color' => '#ff0000'],
+    $transformPlayer['token']);
+check($colorOnHorn['status'] === 200, 'Farbe für Hörner wird angenommen (aber ignoriert)');
+$stateAfterHornColor = apiCall('GET', '/api/state', null, $transformPlayer['token']);
+check($stateAfterHornColor['body']['maskTransforms'][0]['color'] === null,
+    'Farbe wird für den Hörner-Slot NICHT gespeichert (nur Bemalung unterstützt Farbe)');
+
+$invalidColor = apiCall('POST', '/api/mask/transform',
+    ['slot' => 'facepaint', 'variantKey' => 'punkte', 'offsetX' => 0, 'offsetY' => 0, 'rotation' => 0, 'scale' => 1, 'color' => 'rot'],
+    $transformPlayer['token']);
+check($invalidColor['status'] === 422, 'Ungültiges Farbformat abgelehnt (422)');
+
+$validColor = apiCall('POST', '/api/mask/transform',
+    ['slot' => 'facepaint', 'variantKey' => 'punkte', 'offsetX' => 0, 'offsetY' => 0, 'rotation' => 0, 'scale' => 1, 'color' => '#2e4a6b'],
+    $transformPlayer['token']);
+check($validColor['status'] === 200, 'Gültige Bemalungs-Farbe gespeichert');
+$stateAfterColor = apiCall('GET', '/api/state', null, $transformPlayer['token']);
+$facepaintTransform = null;
+foreach ($stateAfterColor['body']['maskTransforms'] as $t) {
+    if ($t['slot'] === 'facepaint') $facepaintTransform = $t;
+}
+check($facepaintTransform !== null && $facepaintTransform['color'] === '#2e4a6b',
+    'state() liefert die gespeicherte Bemalungs-Farbe zurück');
+
 // --- Aufräumen -------------------------------------------------------------------------------
 
 if ($createdDeviceIds !== []) {

@@ -126,7 +126,8 @@ $router->post('/api/mask/transform', function (array $body) use ($pdo, $requireP
         (float) ($body['offsetX'] ?? 0),
         (float) ($body['offsetY'] ?? 0),
         (float) ($body['rotation'] ?? 0),
-        (float) ($body['scale'] ?? 1)
+        (float) ($body['scale'] ?? 1),
+        isset($body['color']) ? (string) $body['color'] : null
     ));
 });
 
