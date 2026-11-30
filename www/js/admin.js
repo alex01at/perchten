@@ -107,16 +107,16 @@
         data.players.forEach(p => {
             html += `
                 <tr data-player-id="${p.id}">
-                    <td>${p.id}</td>
-                    <td class="admin-name-cell">${escapeHtml(p.username)}</td>
-                    <td>${escapeHtml(p.gender)}</td>
-                    <td>${escapeHtml(p.club || '–')}</td>
-                    <td><input type="number" min="0" data-field="holz" value="${p.holz}"></td>
-                    <td><input type="number" min="0" data-field="fell" value="${p.fell}"></td>
-                    <td><input type="number" min="0" data-field="metall" value="${p.metall}"></td>
-                    <td><input type="number" min="0" data-field="pigment" value="${p.pigment}"></td>
-                    <td><button class="btn primary admin-save-btn" data-save-player="${p.id}">Speichern</button></td>
-                    <td><button class="btn danger admin-danger-btn" data-delete-player="${p.id}">Löschen</button></td>
+                    <td data-label="ID">${p.id}</td>
+                    <td class="admin-name-cell" data-label="Name">${escapeHtml(p.username)}</td>
+                    <td data-label="Geschlecht">${escapeHtml(p.gender)}</td>
+                    <td data-label="Verein">${escapeHtml(p.club || '–')}</td>
+                    <td data-label="Holz"><input type="number" min="0" data-field="holz" value="${p.holz}"></td>
+                    <td data-label="Fell"><input type="number" min="0" data-field="fell" value="${p.fell}"></td>
+                    <td data-label="Metall"><input type="number" min="0" data-field="metall" value="${p.metall}"></td>
+                    <td data-label="Pigment"><input type="number" min="0" data-field="pigment" value="${p.pigment}"></td>
+                    <td data-label=""><button class="btn primary admin-save-btn" data-save-player="${p.id}">Speichern</button></td>
+                    <td data-label=""><button class="btn danger admin-danger-btn" data-delete-player="${p.id}">Löschen</button></td>
                 </tr>
             `;
         });
@@ -169,18 +169,18 @@
         data.clubs.forEach(c => {
             html += `
                 <tr data-club-id="${c.id}">
-                    <td>${c.id}</td>
-                    <td class="admin-name-cell">${escapeHtml(c.name)}</td>
-                    <td>${escapeHtml(c.obmannUsername)}</td>
-                    <td>${c.level}</td>
-                    <td>${c.memberCount}</td>
-                    <td><input type="number" min="0" data-field="holz" value="${c.holz}"></td>
-                    <td><input type="number" min="0" data-field="fell" value="${c.fell}"></td>
-                    <td><input type="number" min="0" data-field="metall" value="${c.metall}"></td>
-                    <td><input type="number" min="0" data-field="pigment" value="${c.pigment}"></td>
-                    <td><input type="number" min="0" data-field="credits" value="${c.credits}"></td>
-                    <td><input type="number" min="0" data-field="reputation" value="${c.reputation}"></td>
-                    <td><button class="btn primary admin-save-btn" data-save-club="${c.id}">Speichern</button></td>
+                    <td data-label="ID">${c.id}</td>
+                    <td class="admin-name-cell" data-label="Name">${escapeHtml(c.name)}</td>
+                    <td data-label="Obmann">${escapeHtml(c.obmannUsername)}</td>
+                    <td data-label="Level">${c.level}</td>
+                    <td data-label="Mitglieder">${c.memberCount}</td>
+                    <td data-label="Holz"><input type="number" min="0" data-field="holz" value="${c.holz}"></td>
+                    <td data-label="Fell"><input type="number" min="0" data-field="fell" value="${c.fell}"></td>
+                    <td data-label="Metall"><input type="number" min="0" data-field="metall" value="${c.metall}"></td>
+                    <td data-label="Pigment"><input type="number" min="0" data-field="pigment" value="${c.pigment}"></td>
+                    <td data-label="Kasse"><input type="number" min="0" data-field="credits" value="${c.credits}"></td>
+                    <td data-label="Ansehen"><input type="number" min="0" data-field="reputation" value="${c.reputation}"></td>
+                    <td data-label=""><button class="btn primary admin-save-btn" data-save-club="${c.id}">Speichern</button></td>
                 </tr>
             `;
         });
@@ -222,16 +222,16 @@
         data.equipmentCatalog.forEach(e => {
             html += `
                 <tr data-level-id="${e.levelId}">
-                    <td class="admin-name-cell">${escapeHtml(e.name)}</td>
-                    <td>${escapeHtml(e.kind)}</td>
-                    <td>${e.qualityLevel}</td>
-                    <td><input type="number" min="0" data-field="costHolz" value="${e.costHolz}"></td>
-                    <td><input type="number" min="0" data-field="costFell" value="${e.costFell}"></td>
-                    <td><input type="number" min="0" data-field="costMetall" value="${e.costMetall}"></td>
-                    <td><input type="number" min="0" data-field="costPigment" value="${e.costPigment}"></td>
-                    <td><input type="number" min="0" data-field="craftSeconds" value="${e.craftSeconds}"></td>
-                    <td><input type="number" min="0" data-field="performanceValue" value="${e.performanceValue}"></td>
-                    <td><button class="btn primary admin-save-btn" data-save-level="${e.levelId}">Speichern</button></td>
+                    <td class="admin-name-cell" data-label="Name">${escapeHtml(e.name)}</td>
+                    <td data-label="Art">${escapeHtml(e.kind)}</td>
+                    <td data-label="Qualität">${e.qualityLevel}</td>
+                    <td data-label="Holz"><input type="number" min="0" data-field="costHolz" value="${e.costHolz}"></td>
+                    <td data-label="Fell"><input type="number" min="0" data-field="costFell" value="${e.costFell}"></td>
+                    <td data-label="Metall"><input type="number" min="0" data-field="costMetall" value="${e.costMetall}"></td>
+                    <td data-label="Pigment"><input type="number" min="0" data-field="costPigment" value="${e.costPigment}"></td>
+                    <td data-label="Craft-Sek."><input type="number" min="0" data-field="craftSeconds" value="${e.craftSeconds}"></td>
+                    <td data-label="Leistungswert"><input type="number" min="0" data-field="performanceValue" value="${e.performanceValue}"></td>
+                    <td data-label=""><button class="btn primary admin-save-btn" data-save-level="${e.levelId}">Speichern</button></td>
                 </tr>
             `;
         });
@@ -273,6 +273,7 @@
             minispiel_holz: 'Minispiel: Holz spalten',
             minispiel_fell: 'Minispiel: Fell striegeln',
             minispiel_schmiede: 'Minispiel: In der Schmiede',
+            minispiel_pigment: 'Minispiel: Farben-Merkspiel',
         };
 
         const byCategory = {};
@@ -284,15 +285,15 @@
         let html = '';
         Object.entries(byCategory).forEach(([category, rows]) => {
             html += `<h3 class="admin-category-heading">${escapeHtml(categoryLabels[category] || category)}</h3>`;
-            html += '<div class="admin-table-wrap"><table class="admin-table"><thead><tr>' +
+            html += '<div class="admin-table-wrap"><table class="admin-table admin-config-table"><thead><tr>' +
                 '<th>Name</th><th>Wert</th><th>Beschreibung</th><th></th></tr></thead><tbody>';
             rows.forEach(c => {
                 html += `
                     <tr data-config-key="${escapeHtml(c.key)}">
-                        <td class="admin-name-cell">${escapeHtml(c.label)}<br><span class="admin-config-key">${escapeHtml(c.key)}</span></td>
-                        <td><input type="number" step="any" data-field="value" value="${c.value}"></td>
-                        <td class="admin-config-desc">${escapeHtml(c.description)}</td>
-                        <td><button class="btn primary admin-save-btn" data-save-config="${escapeHtml(c.key)}">Speichern</button></td>
+                        <td class="admin-name-cell" data-label="Name">${escapeHtml(c.label)}<br><span class="admin-config-key">${escapeHtml(c.key)}</span></td>
+                        <td data-label="Wert"><input type="number" step="any" data-field="value" value="${c.value}"></td>
+                        <td class="admin-config-desc" data-label="Beschreibung">${escapeHtml(c.description)}</td>
+                        <td data-label=""><button class="btn primary admin-save-btn" data-save-config="${escapeHtml(c.key)}">Speichern</button></td>
                     </tr>
                 `;
             });
