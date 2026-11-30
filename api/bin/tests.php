@@ -856,6 +856,58 @@ check($resetHorn['status'] === 200, 'Variante auf Legacy zurückgesetzt');
 $stateAfterReset = apiCall('GET', '/api/state', null, $maskPlayer['token']);
 check($stateAfterReset['body']['player']['maskHornVariant'] === null, 'state() zeigt wieder Legacy-Look nach Reset');
 
+// --- Test 19: Maske-Baukasten - freie Platzierung (Position/Drehung/Größe) ---
+
+echo "Test 19: Maske-Baukasten - freie Platzierung\n";
+
+$transformPlayer = registerPlayer($createdDeviceIds, 'masktransform');
+$pdo->prepare('UPDATE players SET holz = 100, fell = 100, metall = 100, pigment = 100 WHERE device_id = ?')
+    ->execute([$transformPlayer['deviceId']]);
+apiCall('POST', '/api/personal/craft', ['equipmentTypeId' => 1], $transformPlayer['token']);
+
+$initialTransforms = apiCall('GET', '/api/state', null, $transformPlayer['token']);
+check($initialTransforms['body']['maskTransforms'] === [], 'Frischer Spieler hat noch keine gespeicherten Platzierungen');
+
+$transformWithoutVariant = apiCall('POST', '/api/mask/transform',
+    ['slot' => 'horn', 'variantKey' => 'gibt_es_nicht', 'offsetX' => 5, 'offsetY' => 5, 'rotation' => 10, 'scale' => 1.2],
+    $transformPlayer['token']);
+check($transformWithoutVariant['status'] === 404, 'Platzierung für unbekannte Variante abgelehnt (404)');
+
+$transformQ2 = apiCall('POST', '/api/mask/transform',
+    ['slot' => 'horn', 'variantKey' => 'lang_gedreht', 'offsetX' => 0, 'offsetY' => 0, 'rotation' => 0, 'scale' => 1],
+    $transformPlayer['token']);
+check($transformQ2['status'] === 403, 'Platzierung für Variante ohne ausreichende Qualität abgelehnt (403)');
+
+$setTransform = apiCall('POST', '/api/mask/transform',
+    ['slot' => 'horn', 'variantKey' => 'kurz_gerade', 'offsetX' => 20, 'offsetY' => -15, 'rotation' => 25, 'scale' => 1.3],
+    $transformPlayer['token']);
+check($setTransform['status'] === 200, 'Platzierung gespeichert');
+
+$stateAfterTransform = apiCall('GET', '/api/state', null, $transformPlayer['token']);
+$savedTransform = $stateAfterTransform['body']['maskTransforms'][0] ?? null;
+check($savedTransform !== null && $savedTransform['slot'] === 'horn' && $savedTransform['variantKey'] === 'kurz_gerade'
+    && abs($savedTransform['offsetX'] - 20) < 0.01 && abs($savedTransform['offsetY'] - (-15)) < 0.01
+    && abs($savedTransform['rotation'] - 25) < 0.01 && abs($savedTransform['scale'] - 1.3) < 0.01,
+    'state() liefert die gespeicherte Platzierung exakt zurück');
+
+$clampedTransform = apiCall('POST', '/api/mask/transform',
+    ['slot' => 'horn', 'variantKey' => 'kurz_gerade', 'offsetX' => 9999, 'offsetY' => -9999, 'rotation' => 999, 'scale' => 99],
+    $transformPlayer['token']);
+check($clampedTransform['status'] === 200, 'Extremwerte werden nicht abgelehnt, sondern gekappt');
+$stateAfterClamp = apiCall('GET', '/api/state', null, $transformPlayer['token']);
+$clamped = $stateAfterClamp['body']['maskTransforms'][0];
+check((float) $clamped['offsetX'] === 150.0 && (float) $clamped['offsetY'] === -150.0
+    && (float) $clamped['rotation'] === 180.0 && (float) $clamped['scale'] === 2.0,
+    'Platzierungswerte wurden serverseitig auf die erlaubten Grenzen gekappt');
+
+$overwriteTransform = apiCall('POST', '/api/mask/transform',
+    ['slot' => 'horn', 'variantKey' => 'kurz_gerade', 'offsetX' => 0, 'offsetY' => 0, 'rotation' => 0, 'scale' => 1],
+    $transformPlayer['token']);
+check($overwriteTransform['status'] === 200, 'Erneutes Speichern derselben slot+variant-Kombination überschreibt (kein Duplikat)');
+$stateAfterOverwrite = apiCall('GET', '/api/state', null, $transformPlayer['token']);
+check(count($stateAfterOverwrite['body']['maskTransforms']) === 1,
+    'Weiterhin genau eine gespeicherte Zeile für horn/kurz_gerade (Upsert statt Duplikat)');
+
 // --- Aufräumen -------------------------------------------------------------------------------
 
 if ($createdDeviceIds !== []) {

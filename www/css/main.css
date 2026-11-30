@@ -125,6 +125,49 @@ input {
 .avatar-mask-horn-path { fill: #c9b896; stroke: #4a3826; stroke-width: 3; }
 .avatar-mask-facepaint-path { fill: var(--accent); opacity: 0.85; }
 
+.avatar-zoom-wrap { margin: 0 auto; }
+/* Beim Feinjustieren (Regler-Panel offen) zoomt die Vorschau auf den Kopf, statt den ganzen
+   Körper zu zeigen - der Kopf sitzt am oberen Rand der 550x872-Leinwand (siehe Pixel-Analyse in
+   app.js), daher wird von oben zentriert gezoomt und der Rest per overflow:hidden abgeschnitten. */
+.avatar-zoom-wrap.editing {
+    position: relative;
+    width: 180px;
+    height: 180px;
+    overflow: hidden;
+    margin: 0 auto 4px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--bg-panel-raised);
+}
+.avatar-zoom-wrap.editing .avatar-real {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    margin: 0;
+    transform: translateX(-50%) scale(2.2);
+    transform-origin: top center;
+}
+
+.mask-transform-editor {
+    margin: 2px 0 10px;
+    padding: 8px 10px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
+.mask-slider-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-dim);
+    margin-bottom: 6px;
+}
+.mask-slider-row input[type="range"] { flex: 1; }
+.mask-slider-value { width: 36px; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+.mask-transform-editor .btn-row { margin-top: 4px; gap: 8px; }
+.mask-transform-editor .btn { font-size: 12px; padding: 5px 10px; }
+
 .mask-picker-toggle-btn { margin-top: 8px; font-size: 13px; padding: 6px 12px; }
 .mask-picker-panel {
     margin-top: 10px;

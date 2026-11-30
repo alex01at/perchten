@@ -117,6 +117,19 @@ $router->post('/api/mask/variant', function (array $body) use ($pdo, $requirePla
     ));
 });
 
+$router->post('/api/mask/transform', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    Response::json(GameEngine::setMaskTransform(
+        $pdo, (int) $player['id'],
+        (string) ($body['slot'] ?? ''),
+        (string) ($body['variantKey'] ?? ''),
+        (float) ($body['offsetX'] ?? 0),
+        (float) ($body['offsetY'] ?? 0),
+        (float) ($body['rotation'] ?? 0),
+        (float) ($body['scale'] ?? 1)
+    ));
+});
+
 $router->post('/api/club/applications/decide', function (array $body) use ($pdo, $requirePlayer) {
     $player = $requirePlayer();
     $applicationId = (int) ($body['applicationId'] ?? 0);

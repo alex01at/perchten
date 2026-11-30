@@ -1464,6 +1464,71 @@ final class GameEngine
         return ['status' => 'ok'];
     }
 
+    // Grenzen für die freie Platzierung - großzügig genug zum frei Herumschieben/Drehen/Skalieren,
+    // aber verhindert, dass ein manipulierter Client die Overlay-Grafik komplett aus dem
+    // sichtbaren Bereich schiebt oder absurd groß/winzig macht.
+    private const MASK_TRANSFORM_OFFSET_LIMIT = 150.0;
+    private const MASK_TRANSFORM_SCALE_MIN = 0.5;
+    private const MASK_TRANSFORM_SCALE_MAX = 2.0;
+
+    /** Eigene gespeicherte Platzierungen (alle slot/variant_key-Kombinationen, die der Spieler
+        schon einmal verschoben/gedreht/skaliert hat) - Teil von state(), damit der Client beim
+        Laden sofort weiß, wie er jede Variante zeichnen muss, ohne Zusatz-Request. */
+    private static function maskTransformsForPlayer(PDO $pdo, int $playerId): array
+    {
+        $stmt = $pdo->prepare('SELECT * FROM player_mask_transforms WHERE player_id = ?');
+        $stmt->execute([$playerId]);
+
+        return array_map(fn ($t) => [
+            'slot' => $t['slot'],
+            'variantKey' => $t['variant_key'],
+            'offsetX' => (float) $t['offset_x'],
+            'offsetY' => (float) $t['offset_y'],
+            'rotation' => (float) $t['rotation'],
+            'scale' => (float) $t['scale'],
+        ], $stmt->fetchAll());
+    }
+
+    /**
+     * Speichert die freie Platzierung einer Variante für diesen Spieler (pro slot+variantKey
+     * einzeln, siehe Migration 014) - UPSERT statt des sonst üblichen rowExists()-vor-UPDATE-
+     * Musters, weil hier (anders als bei Admin::update*()) bewusst sowohl "neu anlegen" als auch
+     * "überschreiben" im selben Aufruf gewollt sind, nicht nur "vorhandene Zeile ändern".
+     */
+    public static function setMaskTransform(
+        PDO $pdo, int $playerId, string $slot, string $variantKey,
+        float $offsetX, float $offsetY, float $rotation, float $scale
+    ): array {
+        if (!in_array($slot, ['horn', 'facepaint'], true)) {
+            Response::error('Unbekannter Slot', 422);
+        }
+
+        $ownQuality = self::ownMaskeQuality($pdo, $playerId);
+        $stmt = $pdo->prepare('SELECT 1 FROM mask_variants WHERE slot = ? AND variant_key = ?');
+        $stmt->execute([$slot, $variantKey]);
+        if ($stmt->fetch() === false) {
+            Response::error('Unbekannte Variante', 404);
+        }
+        if (!self::maskVariantAllowed($pdo, $slot, $variantKey, $ownQuality)) {
+            Response::error('Du besitzt keine ausreichende Maske-Qualität für diese Variante', 403);
+        }
+
+        $limit = self::MASK_TRANSFORM_OFFSET_LIMIT;
+        $offsetX = max(-$limit, min($limit, $offsetX));
+        $offsetY = max(-$limit, min($limit, $offsetY));
+        $rotation = max(-180.0, min(180.0, $rotation));
+        $scale = max(self::MASK_TRANSFORM_SCALE_MIN, min(self::MASK_TRANSFORM_SCALE_MAX, $scale));
+
+        $pdo->prepare(
+            'INSERT INTO player_mask_transforms (player_id, slot, variant_key, offset_x, offset_y, rotation, scale)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE offset_x = VALUES(offset_x), offset_y = VALUES(offset_y),
+                 rotation = VALUES(rotation), scale = VALUES(scale)'
+        )->execute([$playerId, $slot, $variantKey, $offsetX, $offsetY, $rotation, $scale]);
+
+        return ['status' => 'ok'];
+    }
+
     /** Öffentliche Vereinsliste, für einen Spieler ohne eigenen Verein, zum Bewerben. */
     public static function listClubs(PDO $pdo): array
     {
@@ -1502,6 +1567,7 @@ final class GameEngine
                 'maskQuality' => $ownMaskeQuality,
             ],
             'maskVariants' => self::maskVariantCatalog($pdo)['maskVariants'],
+            'maskTransforms' => self::maskTransformsForPlayer($pdo, $playerId),
             'openEvents' => self::listOpenEvents($pdo)['events'],
             'equipmentCatalog' => self::equipmentCatalog($pdo)['equipmentCatalog'],
             'announcements' => self::listActiveAnnouncements($pdo),

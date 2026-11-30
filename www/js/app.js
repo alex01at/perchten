@@ -12,6 +12,13 @@
 
     // --- Maske-Baukasten -------------------------------------------------------
     let maskPanelOpen = false;
+    // Noch ungespeicherte Live-Vorschau während am Schieberegler gezogen wird (null = "benutze
+    // den gespeicherten/Standard-Wert") - getrennt von state.maskTransforms, damit jeder
+    // Regler-Tick nicht sofort einen Server-Request auslöst.
+    let maskTransformDraft = { horn: null, facepaint: null };
+    // Von renderAvatarWithPicker() gesetzt, damit updateAvatarPreview() bei jedem Regler-Tick nur
+    // das Avatar-Bild neu zeichnet (nicht das ganze Panel inkl. Regler-Fokus/Drag-Zustand).
+    let avatarRenderParams = null;
 
     // Einfache, stilisierte Silhouetten statt Fotos/KI-Bildern - bewusst abstrakt, damit sie zur
     // Linien-/Flächen-Optik des restlichen UI passen und nicht wie eingeklebte Fremdbilder wirken
@@ -100,13 +107,30 @@
         weiblich: { tx: 32, ty: -6, s: 0.87 },
     };
 
-    function buildMaskOverlaySvg(gender, hornVariant, facepaintVariant) {
+    // Drehpunkt je Slot (männliche Koordinaten, vor der Gender-Verankerung oben) - freie Drehung
+    // (siehe MASK_TRANSFORM_DEFAULT) dreht um diesen Punkt, nicht um den Leinwand-Ursprung, sonst
+    // würde die Form bei jeder Drehung quer durchs Bild "schwingen" statt sich an Ort zu drehen.
+    const MASK_PIVOT = { horn: { x: 277, y: 60 }, facepaint: { x: 277, y: 135 } };
+    const MASK_TRANSFORM_DEFAULT = { offsetX: 0, offsetY: 0, rotation: 0, scale: 1 };
+
+    /** Eine Slot-Ebene (Hörner ODER Bemalung) mit eigenem, frei verschiebbarem/drehbarem/
+        skalierbarem Transform, verschachtelt INNERHALB der festen Gender-Verankerung. */
+    function maskOverlayGroup(variantSvg, pivot, transform) {
+        if (!variantSvg) return '';
+        const t = transform || MASK_TRANSFORM_DEFAULT;
+        return `<g transform="translate(${t.offsetX},${t.offsetY}) rotate(${t.rotation},${pivot.x},${pivot.y}) scale(${t.scale})">${variantSvg}</g>`;
+    }
+
+    function buildMaskOverlaySvg(gender, hornVariant, facepaintVariant, hornTransform, facepaintTransform) {
         const anchor = MASK_OVERLAY_ANCHOR[gender] || MASK_OVERLAY_ANCHOR.maennlich;
         const facepaintSvg = (facepaintVariant && MASK_VARIANT_ART.facepaint[facepaintVariant]) || '';
         const hornSvg = (hornVariant && MASK_VARIANT_ART.horn[hornVariant]) || '';
         if (!facepaintSvg && !hornSvg) return '';
         return `<svg class="avatar-real-layer avatar-mask-overlay" viewBox="0 0 550 872">
-            <g transform="translate(${anchor.tx},${anchor.ty}) scale(${anchor.s})">${facepaintSvg}${hornSvg}</g>
+            <g transform="translate(${anchor.tx},${anchor.ty}) scale(${anchor.s})">
+                ${maskOverlayGroup(facepaintSvg, MASK_PIVOT.facepaint, facepaintTransform)}
+                ${maskOverlayGroup(hornSvg, MASK_PIVOT.horn, hornTransform)}
+            </g>
         </svg>`;
     }
 
@@ -121,10 +145,59 @@
     }
 
     const MASK_SLOT_LABEL = { horn: 'Hörner', facepaint: 'Bemalung' };
+    const MASK_SLIDER_FIELDS = [
+        { field: 'offsetX', label: 'Position X', min: -150, max: 150, step: 1 },
+        { field: 'offsetY', label: 'Position Y', min: -150, max: 150, step: 1 },
+        { field: 'rotation', label: 'Drehung', min: -180, max: 180, step: 1 },
+        { field: 'scale', label: 'Größe', min: 0.5, max: 2, step: 0.05 },
+    ];
+
+    /** Aktuell wirksames Transform für einen Slot - noch ungespeicherter Regler-Entwurf hat
+        Vorrang, sonst die gespeicherte Platzierung für die GEWÄHLTE Variante dieses Slots, sonst
+        der eingebaute Standard (0/0/0/1, siehe MASK_PIVOT-Verankerung). */
+    function currentMaskTransform(slot) {
+        if (maskTransformDraft[slot]) return maskTransformDraft[slot];
+        const variantKey = slot === 'horn' ? state.player.maskHornVariant : state.player.maskFacepaintVariant;
+        if (!variantKey) return null;
+        const saved = (state.maskTransforms || []).find(t => t.slot === slot && t.variantKey === variantKey);
+        return saved
+            ? { offsetX: saved.offsetX, offsetY: saved.offsetY, rotation: saved.rotation, scale: saved.scale }
+            : { ...MASK_TRANSFORM_DEFAULT };
+    }
+
+    /** Baut NUR das Avatar-Bild (ohne Picker-Panel) neu und setzt es in den zuletzt gerenderten
+        Zoom-Wrap - für jeden Regler-Tick, damit die Regler selbst (Fokus/Drag) unangetastet
+        bleiben (kein voller render()-Durchlauf, der das ganze Panel neu aufbauen würde). */
+    function updateAvatarPreview() {
+        if (!avatarRenderParams) return;
+        const wrap = el(avatarRenderParams.wrapId);
+        if (!wrap) return;
+        wrap.innerHTML = buildAvatarMarkup(
+            avatarRenderParams.gender, avatarRenderParams.maskeQuality, avatarRenderParams.hasFell,
+            state.player.maskHornVariant, state.player.maskFacepaintVariant,
+            currentMaskTransform('horn'), currentMaskTransform('facepaint')
+        );
+    }
+
+    /** Avatar-Bild (in einem zoombaren Wrapper, siehe CSS .avatar-zoom-wrap.editing) + Button/
+        Panel des Baukastens - gemeinsam gebaut, weil beide dieselben aktuellen Transforms
+        brauchen. `wrapId` unterscheidet Onboarding/Verein-Tab (nur einer von beiden ist je
+        Spielerstatus tatsächlich befüllt). */
+    function renderAvatarWithPicker(wrapId, gender, maskeQuality, hasFell) {
+        avatarRenderParams = { wrapId, gender, maskeQuality, hasFell };
+        const avatarHtml = buildAvatarMarkup(
+            gender, maskeQuality, hasFell,
+            state.player.maskHornVariant, state.player.maskFacepaintVariant,
+            currentMaskTransform('horn'), currentMaskTransform('facepaint')
+        );
+        return `<div class="avatar-zoom-wrap${maskPanelOpen ? ' editing' : ''}" id="${wrapId}">${avatarHtml}</div>${buildMaskPickerMarkup()}`;
+    }
 
     /** Button + auf-/zuklappbares Auswahl-Panel, direkt neben dem Avatar eingebettet (siehe
         renderOnboarding/renderVereinTab) - nur sichtbar, sobald überhaupt eine eigene Maske
-        besessen wird (nichts zum Auswählen sonst). */
+        besessen wird (nichts zum Auswählen sonst). Beim Öffnen zoomt die Avatar-Vorschau auf den
+        Kopf (siehe .avatar-zoom-wrap.editing), damit beim Feinjustieren nicht der ganze Körper im
+        Weg steht. */
     function buildMaskPickerMarkup() {
         if (!state.player || state.player.maskQuality < 1) return '';
 
@@ -142,11 +215,32 @@
             return `<div class="mask-picker-row"><span class="mask-picker-label">${MASK_SLOT_LABEL[slot]}</span>${noneBtn}${optionBtns}</div>`;
         };
 
+        const transformEditor = slot => {
+            if (!current[slot]) return '';
+            const t = currentMaskTransform(slot) || MASK_TRANSFORM_DEFAULT;
+            const sliders = MASK_SLIDER_FIELDS.map(f => `
+                <label class="mask-slider-row">${f.label}
+                    <input type="range" min="${f.min}" max="${f.max}" step="${f.step}" value="${t[f.field]}"
+                        data-mask-transform-slot="${slot}" data-mask-transform-field="${f.field}">
+                    <span class="mask-slider-value" data-mask-transform-readout="${slot}-${f.field}">${t[f.field]}</span>
+                </label>
+            `).join('');
+            return `<div class="mask-transform-editor">
+                ${sliders}
+                <div class="btn-row">
+                    <button class="btn" data-mask-transform-reset="${slot}">Standard</button>
+                    <button class="btn primary" data-mask-transform-save="${slot}">Position speichern</button>
+                </div>
+            </div>`;
+        };
+
         return `
             <button class="btn mask-picker-toggle-btn" id="mask-picker-toggle-btn">${maskPanelOpen ? 'Maske schließen' : 'Maske gestalten'}</button>
             <div class="mask-picker-panel${maskPanelOpen ? '' : ' hidden'}" id="mask-picker-panel">
                 ${swatchRow('horn')}
+                ${transformEditor('horn')}
                 ${swatchRow('facepaint')}
+                ${transformEditor('facepaint')}
             </div>
         `;
     }
@@ -154,17 +248,40 @@
     async function handleMaskPickerClicks(evt) {
         if (evt.target.closest('#mask-picker-toggle-btn')) {
             maskPanelOpen = !maskPanelOpen;
+            maskTransformDraft = { horn: null, facepaint: null };
             render();
             return true;
         }
 
         const swatchBtn = evt.target.closest('[data-mask-slot]');
         if (swatchBtn) {
+            const slot = swatchBtn.dataset.maskSlot;
             try {
-                await Api.post('/mask/variant', {
-                    slot: swatchBtn.dataset.maskSlot,
-                    variantKey: swatchBtn.dataset.maskVariant || null,
-                });
+                await Api.post('/mask/variant', { slot, variantKey: swatchBtn.dataset.maskVariant || null });
+                maskTransformDraft[slot] = null;
+                await refresh();
+            } catch (e) {
+                showToast(e.message || 'Fehler');
+            }
+            return true;
+        }
+
+        const resetBtn = evt.target.closest('[data-mask-transform-reset]');
+        if (resetBtn) {
+            maskTransformDraft[resetBtn.dataset.maskTransformReset] = { ...MASK_TRANSFORM_DEFAULT };
+            render();
+            return true;
+        }
+
+        const saveBtn = evt.target.closest('[data-mask-transform-save]');
+        if (saveBtn) {
+            const slot = saveBtn.dataset.maskTransformSave;
+            const variantKey = slot === 'horn' ? state.player.maskHornVariant : state.player.maskFacepaintVariant;
+            const t = currentMaskTransform(slot);
+            try {
+                await Api.post('/mask/transform', { slot, variantKey, ...t });
+                maskTransformDraft[slot] = null;
+                showToast('Position gespeichert');
                 await refresh();
             } catch (e) {
                 showToast(e.message || 'Fehler');
@@ -175,7 +292,24 @@
         return false;
     }
 
-    function buildAvatarMarkup(gender, maskeQuality, hasFell, hornVariant, facepaintVariant) {
+    function handleMaskSliderInput(evt) {
+        const slider = evt.target.closest('[data-mask-transform-slot]');
+        if (!slider) return false;
+
+        const slot = slider.dataset.maskTransformSlot;
+        const field = slider.dataset.maskTransformField;
+        const value = parseFloat(slider.value);
+
+        maskTransformDraft[slot] = { ...(maskTransformDraft[slot] || currentMaskTransform(slot) || MASK_TRANSFORM_DEFAULT), [field]: value };
+
+        const readout = document.querySelector(`[data-mask-transform-readout="${slot}-${field}"]`);
+        if (readout) readout.textContent = value;
+
+        updateAvatarPreview();
+        return true;
+    }
+
+    function buildAvatarMarkup(gender, maskeQuality, hasFell, hornVariant, facepaintVariant, hornTransform, facepaintTransform) {
         const real = REAL_AVATAR_ASSETS[gender];
         if (real) {
             // "Legacy"-Look (keine Baukasten-Variante gewählt): exakt das bisherige Verhalten -
@@ -188,7 +322,7 @@
             const headLayer = maskeSrc
                 ? `<img class="avatar-real-layer" src="${maskeSrc}" alt="">`
                 : `<img class="avatar-real-layer" src="${real.head}" alt="">`;
-            const overlayLayer = isLegacy ? '' : buildMaskOverlaySvg(gender, hornVariant, facepaintVariant);
+            const overlayLayer = isLegacy ? '' : buildMaskOverlaySvg(gender, hornVariant, facepaintVariant, hornTransform, facepaintTransform);
             // Fell nur für "männlich" als echtes Bild vorhanden - "weiblich" hat noch kein
             // Fell-Layer, bleibt also vorerst ohne Überlagerung (Ausrüstungsstand steht dann
             // weiterhin als Text daneben, siehe renderOnboarding/renderVereinTab).
@@ -353,13 +487,12 @@
         el('onboarding-username').textContent = state.player.username;
         const personal = state.personal;
         const kindMap = typeIdToKindMap();
-        el('avatar-display').innerHTML = buildAvatarMarkup(
+        el('avatar-display').innerHTML = renderAvatarWithPicker(
+            'avatar-zoom-wrap',
             state.player.gender,
             bestMaskeQuality(personal.equipment, kindMap),
-            equipmentHasKind(personal.equipment, 'fell', kindMap),
-            state.player.maskHornVariant,
-            state.player.maskFacepaintVariant
-        ) + buildMaskPickerMarkup();
+            equipmentHasKind(personal.equipment, 'fell', kindMap)
+        );
         const ready = personal.hasMaskeAndFell;
 
         el('onboarding-hint').textContent = ready
@@ -526,13 +659,12 @@
         const club = state.club;
         const kindMap = typeIdToKindMap();
         const ownEquipment = (club.equipment || []).filter(e => state.membership && e.assignedMemberId === state.membership.id);
-        const avatarMarkup = buildAvatarMarkup(
+        const avatarMarkup = renderAvatarWithPicker(
+            'avatar-zoom-wrap-main',
             state.player.gender,
             bestMaskeQuality(ownEquipment, kindMap),
-            equipmentHasKind(ownEquipment, 'fell', kindMap),
-            state.player.maskHornVariant,
-            state.player.maskFacepaintVariant
-        ) + buildMaskPickerMarkup();
+            equipmentHasKind(ownEquipment, 'fell', kindMap)
+        );
 
         let html = `
             <div class="panel" style="text-align: center;">
@@ -841,6 +973,9 @@
             showShop();
         }
     });
+
+    el('onboarding-screen').addEventListener('input', handleMaskSliderInput);
+    document.getElementById('tab-content').addEventListener('input', handleMaskSliderInput);
 
     el('tab-werkstatt').addEventListener('click', async (evt) => {
         await handleMinigameAndGatherClicks(evt);
