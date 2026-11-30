@@ -79,6 +79,7 @@
         if (tab === 'catalog') loadCatalog();
         if (tab === 'config') loadConfig();
         if (tab === 'announcements') loadAnnouncements();
+        if (tab === 'events') loadEvents();
     }
 
     function escapeHtml(str) {
@@ -377,6 +378,138 @@
         }
     }
 
+    // --- Veranstaltungen (Buchungs-Slots mit Rahmenbedingungen, die Vereine erfüllen müssen) -----
+
+    function qualityLabel(level) {
+        return { 0: 'keine Anforderung', 1: 'einfach', 2: 'geschnitzt', 3: 'meisterhaft' }[level] || ('Q' + level);
+    }
+
+    // datetime-local liefert "YYYY-MM-DDTHH:MM" in der LOKALEN Zeitzone des Browsers - für den
+    // Server (der alle Datums-/Uhrzeitspalten als UTC führt, siehe GameEngine::toEpoch()) muss das
+    // erst in echtes UTC umgerechnet werden, sonst verschieben sich Termine um die Zeitzonen-
+    // differenz zwischen Admin-Browser und Server.
+    function localDatetimeToUtcIso(value) {
+        return value ? new Date(value).toISOString() : '';
+    }
+
+    // Für die Tabelle genügt eine einfache lokale Anzeige der (als UTC gespeicherten) Server-Zeit -
+    // Admin.php liefert z.B. "2026-12-06 18:30:00" roh durch, hier nur UTC-Suffix ergänzen, damit
+    // der Browser es nicht fälschlich als lokale Zeit interpretiert.
+    function formatServerDatetime(mysqlDatetime) {
+        return new Date(mysqlDatetime.replace(' ', 'T') + 'Z').toLocaleString('de-AT');
+    }
+
+    async function loadEvents() {
+        const panel = el('admin-tab-events');
+        panel.innerHTML = '<p class="hint">Lädt…</p>';
+        let data;
+        try {
+            data = await adminFetch('/admin/events');
+        } catch (e) {
+            panel.innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`;
+            return;
+        }
+
+        let html = `
+            <div class="admin-announcement-form admin-event-form">
+                <input id="admin-event-name" type="text" maxlength="80" placeholder="Name (z.B. Adventmarkt Hundsheim)">
+                <label>Stufe
+                    <select id="admin-event-tier">
+                        <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+                    </select>
+                </label>
+                <label>Auftrittstermin <input id="admin-event-slot-at" type="datetime-local"></label>
+                <label>Bewerbungsfrist <input id="admin-event-deadline" type="datetime-local"></label>
+                <label>Min. verfügbare Mitglieder <input id="admin-event-min-members" type="number" min="0" value="0"></label>
+                <label>Min. Ausrüstungsqualität
+                    <select id="admin-event-min-quality">
+                        <option value="0">keine Anforderung</option>
+                        <option value="1">einfach</option>
+                        <option value="2">geschnitzt</option>
+                        <option value="3">meisterhaft</option>
+                    </select>
+                </label>
+                <label>Anzahl Plätze (Gewinner) <input id="admin-event-max-winners" type="number" min="1" value="1"></label>
+                <label>Belohnung Kasse <input id="admin-event-reward-credits" type="number" min="0" value="0"></label>
+                <label>Belohnung Ansehen <input id="admin-event-reward-reputation" type="number" min="0" value="0"></label>
+                <label>Belohnung Holz <input id="admin-event-reward-holz" type="number" min="0" value="0"></label>
+                <label>Belohnung Fell <input id="admin-event-reward-fell" type="number" min="0" value="0"></label>
+                <label>Belohnung Metall <input id="admin-event-reward-metall" type="number" min="0" value="0"></label>
+                <label>Belohnung Pigment <input id="admin-event-reward-pigment" type="number" min="0" value="0"></label>
+                <button class="btn primary" id="admin-event-create-btn">Veröffentlichen</button>
+            </div>
+        `;
+
+        html += '<div class="admin-table-wrap"><table class="admin-table"><thead><tr>' +
+            '<th>Name</th><th>Stufe</th><th>Termin</th><th>Bewerbungsfrist</th><th>Bedingungen</th>' +
+            '<th>Belohnung</th><th>Plätze</th><th>Bewerbungen</th><th>Status</th><th></th>' +
+            '</tr></thead><tbody>';
+        data.events.forEach(ev => {
+            const materialReward = [
+                ev.rewardHolz ? `${ev.rewardHolz} Holz` : '',
+                ev.rewardFell ? `${ev.rewardFell} Fell` : '',
+                ev.rewardMetall ? `${ev.rewardMetall} Metall` : '',
+                ev.rewardPigment ? `${ev.rewardPigment} Pigment` : '',
+            ].filter(Boolean).join(', ');
+            html += `
+                <tr data-event-id="${ev.id}">
+                    <td class="admin-name-cell" data-label="Name">${escapeHtml(ev.name)}</td>
+                    <td data-label="Stufe">${ev.tier}</td>
+                    <td data-label="Termin">${escapeHtml(formatServerDatetime(ev.slotAt))}</td>
+                    <td data-label="Bewerbungsfrist">${escapeHtml(formatServerDatetime(ev.applicationDeadline))}</td>
+                    <td data-label="Bedingungen">min. ${ev.minMembers} Mitglieder, ${escapeHtml(qualityLabel(ev.minEquipmentQuality))}</td>
+                    <td data-label="Belohnung">${ev.rewardCredits} Kasse, ${ev.rewardReputation} Ansehen${materialReward ? ', ' + materialReward : ''}</td>
+                    <td data-label="Plätze">${ev.maxWinners}</td>
+                    <td data-label="Bewerbungen">${ev.applicationCount}</td>
+                    <td data-label="Status">${ev.resolved ? 'entschieden' : 'offen'}</td>
+                    <td data-label=""><button class="btn danger admin-danger-btn" data-delete-event="${ev.id}">Löschen</button></td>
+                </tr>
+            `;
+        });
+        html += '</tbody></table></div>';
+        panel.innerHTML = html;
+    }
+
+    async function createEvent() {
+        const fields = {
+            name: el('admin-event-name').value.trim(),
+            tier: parseInt(el('admin-event-tier').value, 10),
+            slotAt: localDatetimeToUtcIso(el('admin-event-slot-at').value),
+            applicationDeadline: localDatetimeToUtcIso(el('admin-event-deadline').value),
+            minMembers: parseInt(el('admin-event-min-members').value, 10) || 0,
+            minEquipmentQuality: parseInt(el('admin-event-min-quality').value, 10),
+            maxWinners: parseInt(el('admin-event-max-winners').value, 10) || 1,
+            rewardCredits: parseInt(el('admin-event-reward-credits').value, 10) || 0,
+            rewardReputation: parseInt(el('admin-event-reward-reputation').value, 10) || 0,
+            rewardHolz: parseInt(el('admin-event-reward-holz').value, 10) || 0,
+            rewardFell: parseInt(el('admin-event-reward-fell').value, 10) || 0,
+            rewardMetall: parseInt(el('admin-event-reward-metall').value, 10) || 0,
+            rewardPigment: parseInt(el('admin-event-reward-pigment').value, 10) || 0,
+        };
+        if (!fields.name || !fields.slotAt || !fields.applicationDeadline) {
+            showToast('Name, Termin und Bewerbungsfrist ausfüllen');
+            return;
+        }
+        try {
+            await adminFetch('/admin/events/create', { method: 'POST', body: fields });
+            showToast('Veröffentlicht');
+            loadEvents();
+        } catch (e) {
+            showToast(e.message);
+        }
+    }
+
+    async function deleteEvent(id) {
+        if (!confirm('Diese Veranstaltung wirklich unwiderruflich löschen?')) return;
+        try {
+            await adminFetch('/admin/events/delete', { method: 'POST', body: { id } });
+            showToast('Gelöscht');
+            loadEvents();
+        } catch (e) {
+            showToast(e.message);
+        }
+    }
+
     // --- Events --------------------------------------------------------------
 
     el('admin-login-submit').addEventListener('click', async () => {
@@ -435,6 +568,15 @@
         }
         const deleteBtn = evt.target.closest('[data-delete-announcement]');
         if (deleteBtn) deleteAnnouncement(parseInt(deleteBtn.dataset.deleteAnnouncement, 10));
+    });
+
+    el('admin-tab-events').addEventListener('click', evt => {
+        if (evt.target.closest('#admin-event-create-btn')) {
+            createEvent();
+            return;
+        }
+        const deleteBtn = evt.target.closest('[data-delete-event]');
+        if (deleteBtn) deleteEvent(parseInt(deleteBtn.dataset.deleteEvent, 10));
     });
 
     if (getToken()) {

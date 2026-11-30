@@ -239,4 +239,98 @@ final class Admin
 
         return ['status' => 'ok'];
     }
+
+    // --- Veranstaltungen (Buchungs-Slots mit Rahmenbedingungen, die Vereine erfüllen müssen) -----
+
+    private const EVENT_NAME_MAX_LENGTH = 80;
+
+    public static function listEvents(PDO $pdo): array
+    {
+        $stmt = $pdo->query(
+            "SELECT e.*, COUNT(ea.id) AS application_count
+             FROM events e LEFT JOIN event_applications ea ON ea.event_id = e.id
+             GROUP BY e.id ORDER BY e.slot_at DESC"
+        );
+
+        return ['events' => array_map(fn ($e) => [
+            'id' => (int) $e['id'],
+            'name' => $e['name'],
+            'tier' => (int) $e['tier'],
+            'slotAt' => $e['slot_at'],
+            'applicationDeadline' => $e['application_deadline'],
+            'minMembers' => (int) $e['min_members'],
+            'minEquipmentQuality' => (int) $e['min_equipment_quality'],
+            'maxWinners' => (int) $e['max_winners'],
+            'rewardCredits' => (int) $e['reward_credits'],
+            'rewardReputation' => (int) $e['reward_reputation'],
+            'rewardHolz' => (int) $e['reward_holz'],
+            'rewardFell' => (int) $e['reward_fell'],
+            'rewardMetall' => (int) $e['reward_metall'],
+            'rewardPigment' => (int) $e['reward_pigment'],
+            'resolved' => (bool) $e['resolved'],
+            'applicationCount' => (int) $e['application_count'],
+        ], $stmt->fetchAll())];
+    }
+
+    /** @param array $f erwartet slotAt/applicationDeadline als UTC-ISO-Strings (siehe admin.js) */
+    public static function createEvent(PDO $pdo, array $f): array
+    {
+        $name = trim((string) ($f['name'] ?? ''));
+        if ($name === '' || mb_strlen($name) > self::EVENT_NAME_MAX_LENGTH) {
+            Response::error('Name ist leer oder zu lang (max. ' . self::EVENT_NAME_MAX_LENGTH . ' Zeichen)', 422);
+        }
+
+        $tier = (int) ($f['tier'] ?? 1);
+        if ($tier < 1 || $tier > 3) {
+            Response::error('Stufe muss zwischen 1 und 3 liegen', 422);
+        }
+
+        try {
+            $slotAt = new DateTimeImmutable((string) ($f['slotAt'] ?? ''));
+            $deadline = new DateTimeImmutable((string) ($f['applicationDeadline'] ?? ''));
+        } catch (Throwable $e) {
+            Response::error('Ungültiges Datum/Uhrzeit', 422);
+        }
+        if ($deadline >= $slotAt) {
+            Response::error('Bewerbungsfrist muss vor dem Auftrittstermin liegen', 422);
+        }
+        if ($deadline <= new DateTimeImmutable('now')) {
+            Response::error('Bewerbungsfrist muss in der Zukunft liegen', 422);
+        }
+
+        $minMembers = max(0, (int) ($f['minMembers'] ?? 0));
+        $minEquipmentQuality = max(0, min(3, (int) ($f['minEquipmentQuality'] ?? 0)));
+        $maxWinners = max(1, (int) ($f['maxWinners'] ?? 1));
+        $rewardCredits = max(0, (int) ($f['rewardCredits'] ?? 0));
+        $rewardReputation = max(0, (int) ($f['rewardReputation'] ?? 0));
+        $rewardHolz = max(0, (int) ($f['rewardHolz'] ?? 0));
+        $rewardFell = max(0, (int) ($f['rewardFell'] ?? 0));
+        $rewardMetall = max(0, (int) ($f['rewardMetall'] ?? 0));
+        $rewardPigment = max(0, (int) ($f['rewardPigment'] ?? 0));
+
+        $pdo->prepare(
+            'INSERT INTO events (name, tier, slot_at, application_deadline, min_members, min_equipment_quality,
+             max_winners, reward_credits, reward_reputation, reward_holz, reward_fell, reward_metall, reward_pigment)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        )->execute([
+            $name, $tier, $slotAt->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s'),
+            $deadline->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s'),
+            $minMembers, $minEquipmentQuality, $maxWinners,
+            $rewardCredits, $rewardReputation, $rewardHolz, $rewardFell, $rewardMetall, $rewardPigment,
+        ]);
+
+        return ['status' => 'ok'];
+    }
+
+    public static function deleteEvent(PDO $pdo, int $id): array
+    {
+        $stmt = $pdo->prepare('DELETE FROM events WHERE id = ?');
+        $stmt->execute([$id]);
+
+        if ($stmt->rowCount() === 0) {
+            Response::error('Veranstaltung nicht gefunden', 404);
+        }
+
+        return ['status' => 'ok'];
+    }
 }

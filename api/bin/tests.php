@@ -744,6 +744,63 @@ check($annoDelete['status'] === 200, 'Ankündigung gelöscht');
 $annoDeleteAgain = apiCall('POST', '/api/admin/announcements/delete', ['id' => $annoId], $adminToken);
 check($annoDeleteAgain['status'] === 404, 'Erneutes Löschen derselben Ankündigung abgelehnt (404)');
 
+// --- Test 17: Admin-Veranstaltungen ---
+
+echo "Test 17: Admin-Veranstaltungen\n";
+
+$annoListNoAuth = apiCall('GET', '/api/admin/events');
+check($annoListNoAuth['status'] === 401, 'Veranstaltungsliste ohne Admin-Token abgelehnt (401)');
+
+$futureSlot = gmdate('Y-m-d\TH:i:s\Z', time() + 2 * 86400);
+$futureDeadline = gmdate('Y-m-d\TH:i:s\Z', time() + 86400);
+
+$eventCreateInvalidOrder = apiCall('POST', '/api/admin/events/create', [
+    'name' => 'Ungültige Reihenfolge', 'tier' => 1,
+    'slotAt' => $futureDeadline, 'applicationDeadline' => $futureSlot,
+], $adminToken);
+check($eventCreateInvalidOrder['status'] === 422, 'Bewerbungsfrist nach Auftrittstermin abgelehnt (422)');
+
+$eventCreatePastDeadline = apiCall('POST', '/api/admin/events/create', [
+    'name' => 'Frist in Vergangenheit', 'tier' => 1,
+    'slotAt' => $futureSlot, 'applicationDeadline' => gmdate('Y-m-d\TH:i:s\Z', time() - 3600),
+], $adminToken);
+check($eventCreatePastDeadline['status'] === 422, 'Bewerbungsfrist in der Vergangenheit abgelehnt (422)');
+
+$eventCreate = apiCall('POST', '/api/admin/events/create', [
+    'name' => 'Admin-Test-Veranstaltung', 'tier' => 2,
+    'slotAt' => $futureSlot, 'applicationDeadline' => $futureDeadline,
+    'minMembers' => 3, 'minEquipmentQuality' => 2, 'maxWinners' => 1,
+    'rewardCredits' => 50, 'rewardReputation' => 5, 'rewardHolz' => 10,
+], $adminToken);
+check($eventCreate['status'] === 200, 'Veranstaltung mit Rahmenbedingungen erstellt');
+
+$adminEventsList = apiCall('GET', '/api/admin/events', null, $adminToken);
+$createdEvent = null;
+foreach ($adminEventsList['body']['events'] as $e) {
+    if ($e['name'] === 'Admin-Test-Veranstaltung') {
+        $createdEvent = $e;
+    }
+}
+check($createdEvent !== null && $createdEvent['minMembers'] === 3 && $createdEvent['minEquipmentQuality'] === 2
+    && $createdEvent['resolved'] === false && $createdEvent['applicationCount'] === 0,
+    'Admin: neue Veranstaltung erscheint in der Liste mit den eingegebenen Rahmenbedingungen');
+$createdEventId = $createdEvent['id'];
+
+$publicEventList = apiCall('GET', '/api/state', null, $farbi['token']);
+$publicEvent = null;
+foreach ($publicEventList['body']['openEvents'] as $e) {
+    if ($e['id'] === $createdEventId) {
+        $publicEvent = $e;
+    }
+}
+check($publicEvent !== null && $publicEvent['minMembers'] === 3, 'Veranstaltung erscheint auch im Spiel als offene Veranstaltung');
+
+$eventDelete = apiCall('POST', '/api/admin/events/delete', ['id' => $createdEventId], $adminToken);
+check($eventDelete['status'] === 200, 'Admin: Veranstaltung gelöscht');
+
+$eventDeleteAgain = apiCall('POST', '/api/admin/events/delete', ['id' => $createdEventId], $adminToken);
+check($eventDeleteAgain['status'] === 404, 'Erneutes Löschen derselben Veranstaltung abgelehnt (404)');
+
 // --- Aufräumen -------------------------------------------------------------------------------
 
 if ($createdDeviceIds !== []) {

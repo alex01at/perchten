@@ -228,5 +228,20 @@ $router->post('/api/admin/announcements/delete', function (array $body) use ($pd
     Response::json(Admin::deleteAnnouncement($pdo, (int) ($body['id'] ?? 0)));
 });
 
+$router->get('/api/admin/events', function () use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(Admin::listEvents($pdo));
+});
+
+$router->post('/api/admin/events/create', function (array $body) use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(Admin::createEvent($pdo, $body));
+});
+
+$router->post('/api/admin/events/delete', function (array $body) use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(Admin::deleteEvent($pdo, (int) ($body['id'] ?? 0)));
+});
+
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 $router->dispatch($_SERVER['REQUEST_METHOD'], $path);
