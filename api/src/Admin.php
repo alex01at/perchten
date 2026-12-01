@@ -269,6 +269,8 @@ final class Admin
             'rewardPigment' => (int) $e['reward_pigment'],
             'resolved' => (bool) $e['resolved'],
             'applicationCount' => (int) $e['application_count'],
+            'seasonId' => $e['season_id'] !== null ? (int) $e['season_id'] : null,
+            'isFinale' => (bool) $e['is_finale'],
         ], $stmt->fetchAll())];
     }
 
@@ -308,15 +310,38 @@ final class Admin
         $rewardMetall = max(0, (int) ($f['rewardMetall'] ?? 0));
         $rewardPigment = max(0, (int) ($f['rewardPigment'] ?? 0));
 
+        $seasonId = isset($f['seasonId']) && $f['seasonId'] !== '' && $f['seasonId'] !== null ? (int) $f['seasonId'] : null;
+        $isFinale = (bool) ($f['isFinale'] ?? false);
+
+        if ($isFinale && $seasonId === null) {
+            Response::error('Ein Finale-Event braucht eine Saison', 422);
+        }
+        if ($seasonId !== null) {
+            $seasonStmt = $pdo->prepare('SELECT 1 FROM seasons WHERE id = ?');
+            $seasonStmt->execute([$seasonId]);
+            if ($seasonStmt->fetch() === false) {
+                Response::error('Saison existiert nicht', 404);
+            }
+        }
+        if ($isFinale) {
+            $existingFinaleStmt = $pdo->prepare('SELECT 1 FROM events WHERE season_id = ? AND is_finale = 1');
+            $existingFinaleStmt->execute([$seasonId]);
+            if ($existingFinaleStmt->fetch() !== false) {
+                Response::error('Diese Saison hat bereits ein Finale-Event', 422);
+            }
+        }
+
         $pdo->prepare(
             'INSERT INTO events (name, tier, slot_at, application_deadline, min_members, min_equipment_quality,
-             max_winners, reward_credits, reward_reputation, reward_holz, reward_fell, reward_metall, reward_pigment)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+             max_winners, reward_credits, reward_reputation, reward_holz, reward_fell, reward_metall, reward_pigment,
+             season_id, is_finale)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         )->execute([
             $name, $tier, $slotAt->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s'),
             $deadline->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s'),
             $minMembers, $minEquipmentQuality, $maxWinners,
             $rewardCredits, $rewardReputation, $rewardHolz, $rewardFell, $rewardMetall, $rewardPigment,
+            $seasonId, $isFinale ? 1 : 0,
         ]);
 
         return ['status' => 'ok'];
@@ -329,6 +354,89 @@ final class Admin
 
         if ($stmt->rowCount() === 0) {
             Response::error('Veranstaltung nicht gefunden', 404);
+        }
+
+        return ['status' => 'ok'];
+    }
+
+    // --- Saisons (laufen auf ein Finale-Event zu, siehe Admin::createEvent isFinale) -------------
+
+    private const SEASON_NAME_MAX_LENGTH = 80;
+
+    public static function listSeasons(PDO $pdo): array
+    {
+        $stmt = $pdo->query('SELECT * FROM seasons ORDER BY starts_at DESC');
+
+        return ['seasons' => array_map(fn ($s) => [
+            'id' => (int) $s['id'],
+            'name' => $s['name'],
+            'startsAt' => $s['starts_at'],
+            'endsAt' => $s['ends_at'],
+            'bonusCreditsRank1' => (int) $s['bonus_credits_rank1'],
+            'bonusCreditsRank2' => (int) $s['bonus_credits_rank2'],
+            'bonusCreditsRank3' => (int) $s['bonus_credits_rank3'],
+            'bonusReputationRank1' => (int) $s['bonus_reputation_rank1'],
+            'bonusReputationRank2' => (int) $s['bonus_reputation_rank2'],
+            'bonusReputationRank3' => (int) $s['bonus_reputation_rank3'],
+            'resolved' => (bool) $s['resolved'],
+        ], $stmt->fetchAll())];
+    }
+
+    /** @param array $f erwartet startsAt/endsAt als UTC-ISO-Strings (siehe admin.js), endsAt optional */
+    public static function createSeason(PDO $pdo, array $f): array
+    {
+        $name = trim((string) ($f['name'] ?? ''));
+        if ($name === '' || mb_strlen($name) > self::SEASON_NAME_MAX_LENGTH) {
+            Response::error('Name ist leer oder zu lang (max. ' . self::SEASON_NAME_MAX_LENGTH . ' Zeichen)', 422);
+        }
+
+        try {
+            $startsAt = new DateTimeImmutable((string) ($f['startsAt'] ?? ''));
+        } catch (Throwable $e) {
+            Response::error('Ungültiges Start-Datum', 422);
+        }
+
+        $endsAt = null;
+        if (!empty($f['endsAt'])) {
+            try {
+                $endsAt = new DateTimeImmutable((string) $f['endsAt']);
+            } catch (Throwable $e) {
+                Response::error('Ungültiges End-Datum', 422);
+            }
+            if ($endsAt <= $startsAt) {
+                Response::error('Ende muss nach dem Start liegen', 422);
+            }
+        }
+
+        $bonusCreditsRank1 = max(0, (int) ($f['bonusCreditsRank1'] ?? 0));
+        $bonusCreditsRank2 = max(0, (int) ($f['bonusCreditsRank2'] ?? 0));
+        $bonusCreditsRank3 = max(0, (int) ($f['bonusCreditsRank3'] ?? 0));
+        $bonusReputationRank1 = max(0, (int) ($f['bonusReputationRank1'] ?? 0));
+        $bonusReputationRank2 = max(0, (int) ($f['bonusReputationRank2'] ?? 0));
+        $bonusReputationRank3 = max(0, (int) ($f['bonusReputationRank3'] ?? 0));
+
+        $pdo->prepare(
+            'INSERT INTO seasons (name, starts_at, ends_at, bonus_credits_rank1, bonus_credits_rank2, bonus_credits_rank3,
+             bonus_reputation_rank1, bonus_reputation_rank2, bonus_reputation_rank3)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        )->execute([
+            $name,
+            $startsAt->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s'),
+            $endsAt !== null ? $endsAt->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s') : null,
+            $bonusCreditsRank1, $bonusCreditsRank2, $bonusCreditsRank3,
+            $bonusReputationRank1, $bonusReputationRank2, $bonusReputationRank3,
+        ]);
+
+        return ['status' => 'ok'];
+    }
+
+    public static function deleteSeason(PDO $pdo, int $id): array
+    {
+        $stmt = $pdo->prepare('DELETE FROM seasons WHERE id = ?');
+        $stmt->execute([$id]);
+
+        if ($stmt->rowCount() === 0) {
+            Response::error('Saison nicht gefunden', 404);
         }
 
         return ['status' => 'ok'];

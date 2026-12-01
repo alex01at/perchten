@@ -80,6 +80,7 @@
         if (tab === 'config') loadConfig();
         if (tab === 'announcements') loadAnnouncements();
         if (tab === 'events') loadEvents();
+        if (tab === 'seasons') loadSeasons();
     }
 
     function escapeHtml(str) {
@@ -402,13 +403,19 @@
     async function loadEvents() {
         const panel = el('admin-tab-events');
         panel.innerHTML = '<p class="hint">Lädt…</p>';
-        let data;
+        let data, seasonsData;
         try {
-            data = await adminFetch('/admin/events');
+            [data, seasonsData] = await Promise.all([adminFetch('/admin/events'), adminFetch('/admin/seasons')]);
         } catch (e) {
             panel.innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`;
             return;
         }
+
+        const seasonsById = {};
+        seasonsData.seasons.forEach(s => { seasonsById[s.id] = s; });
+        const seasonOptions = seasonsData.seasons.map(s =>
+            `<option value="${s.id}">${escapeHtml(s.name)}${s.resolved ? ' (abgeschlossen)' : ''}</option>`
+        ).join('');
 
         let html = `
             <div class="admin-announcement-form admin-event-form">
@@ -436,13 +443,17 @@
                 <label>Belohnung Fell <input id="admin-event-reward-fell" type="number" min="0" value="0"></label>
                 <label>Belohnung Metall <input id="admin-event-reward-metall" type="number" min="0" value="0"></label>
                 <label>Belohnung Pigment <input id="admin-event-reward-pigment" type="number" min="0" value="0"></label>
+                <label>Saison
+                    <select id="admin-event-season"><option value="">keine</option>${seasonOptions}</select>
+                </label>
+                <label class="admin-checkbox-label"><input id="admin-event-is-finale" type="checkbox"> Ist Finale-Event</label>
                 <button class="btn primary" id="admin-event-create-btn">Veröffentlichen</button>
             </div>
         `;
 
         html += '<div class="admin-table-wrap"><table class="admin-table"><thead><tr>' +
             '<th>Name</th><th>Stufe</th><th>Termin</th><th>Bewerbungsfrist</th><th>Bedingungen</th>' +
-            '<th>Belohnung</th><th>Plätze</th><th>Bewerbungen</th><th>Status</th><th></th>' +
+            '<th>Belohnung</th><th>Plätze</th><th>Bewerbungen</th><th>Saison</th><th>Status</th><th></th>' +
             '</tr></thead><tbody>';
         data.events.forEach(ev => {
             const materialReward = [
@@ -451,6 +462,8 @@
                 ev.rewardMetall ? `${ev.rewardMetall} Metall` : '',
                 ev.rewardPigment ? `${ev.rewardPigment} Pigment` : '',
             ].filter(Boolean).join(', ');
+            const season = ev.seasonId !== null ? seasonsById[ev.seasonId] : null;
+            const seasonLabel = season ? escapeHtml(season.name) + (ev.isFinale ? ' ⭐ Finale' : '') : '-';
             html += `
                 <tr data-event-id="${ev.id}">
                     <td class="admin-name-cell" data-label="Name">${escapeHtml(ev.name)}</td>
@@ -461,6 +474,7 @@
                     <td data-label="Belohnung">${ev.rewardCredits} Kasse, ${ev.rewardReputation} Ansehen${materialReward ? ', ' + materialReward : ''}</td>
                     <td data-label="Plätze">${ev.maxWinners}</td>
                     <td data-label="Bewerbungen">${ev.applicationCount}</td>
+                    <td data-label="Saison">${seasonLabel}</td>
                     <td data-label="Status">${ev.resolved ? 'entschieden' : 'offen'}</td>
                     <td data-label=""><button class="btn danger admin-danger-btn" data-delete-event="${ev.id}">Löschen</button></td>
                 </tr>
@@ -471,6 +485,7 @@
     }
 
     async function createEvent() {
+        const seasonValue = el('admin-event-season').value;
         const fields = {
             name: el('admin-event-name').value.trim(),
             tier: parseInt(el('admin-event-tier').value, 10),
@@ -485,6 +500,8 @@
             rewardFell: parseInt(el('admin-event-reward-fell').value, 10) || 0,
             rewardMetall: parseInt(el('admin-event-reward-metall').value, 10) || 0,
             rewardPigment: parseInt(el('admin-event-reward-pigment').value, 10) || 0,
+            seasonId: seasonValue ? parseInt(seasonValue, 10) : null,
+            isFinale: el('admin-event-is-finale').checked,
         };
         if (!fields.name || !fields.slotAt || !fields.applicationDeadline) {
             showToast('Name, Termin und Bewerbungsfrist ausfüllen');
@@ -505,6 +522,91 @@
             await adminFetch('/admin/events/delete', { method: 'POST', body: { id } });
             showToast('Gelöscht');
             loadEvents();
+        } catch (e) {
+            showToast(e.message);
+        }
+    }
+
+    // --- Saisons (laufen auf ein Finale-Event zu, siehe admin-event-is-finale oben) ------------
+
+    async function loadSeasons() {
+        const panel = el('admin-tab-seasons');
+        panel.innerHTML = '<p class="hint">Lädt…</p>';
+        let data;
+        try {
+            data = await adminFetch('/admin/seasons');
+        } catch (e) {
+            panel.innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`;
+            return;
+        }
+
+        let html = `
+            <div class="admin-announcement-form admin-event-form">
+                <input id="admin-season-name" type="text" maxlength="80" placeholder="Name (z.B. Saison 2026/27)">
+                <label>Start <input id="admin-season-starts-at" type="datetime-local"></label>
+                <label>Ende (nur Anzeige/Countdown) <input id="admin-season-ends-at" type="datetime-local"></label>
+                <label>Bonus Platz 1 - Kasse <input id="admin-season-bonus-credits-1" type="number" min="0" value="0"></label>
+                <label>Bonus Platz 1 - Ansehen <input id="admin-season-bonus-reputation-1" type="number" min="0" value="0"></label>
+                <label>Bonus Platz 2 - Kasse <input id="admin-season-bonus-credits-2" type="number" min="0" value="0"></label>
+                <label>Bonus Platz 2 - Ansehen <input id="admin-season-bonus-reputation-2" type="number" min="0" value="0"></label>
+                <label>Bonus Platz 3 - Kasse <input id="admin-season-bonus-credits-3" type="number" min="0" value="0"></label>
+                <label>Bonus Platz 3 - Ansehen <input id="admin-season-bonus-reputation-3" type="number" min="0" value="0"></label>
+                <button class="btn primary" id="admin-season-create-btn">Anlegen</button>
+            </div>
+        `;
+
+        html += '<div class="admin-table-wrap"><table class="admin-table"><thead><tr>' +
+            '<th>Name</th><th>Start</th><th>Ende</th><th>Bonus Platz 1/2/3 (Kasse)</th><th>Bonus Platz 1/2/3 (Ansehen)</th>' +
+            '<th>Status</th><th></th>' +
+            '</tr></thead><tbody>';
+        data.seasons.forEach(s => {
+            html += `
+                <tr data-season-id="${s.id}">
+                    <td class="admin-name-cell" data-label="Name">${escapeHtml(s.name)}</td>
+                    <td data-label="Start">${escapeHtml(formatServerDatetime(s.startsAt))}</td>
+                    <td data-label="Ende">${s.endsAt ? escapeHtml(formatServerDatetime(s.endsAt)) : '-'}</td>
+                    <td data-label="Bonus (Kasse)">${s.bonusCreditsRank1} / ${s.bonusCreditsRank2} / ${s.bonusCreditsRank3}</td>
+                    <td data-label="Bonus (Ansehen)">${s.bonusReputationRank1} / ${s.bonusReputationRank2} / ${s.bonusReputationRank3}</td>
+                    <td data-label="Status">${s.resolved ? 'abgeschlossen' : 'läuft'}</td>
+                    <td data-label=""><button class="btn danger admin-danger-btn" data-delete-season="${s.id}">Löschen</button></td>
+                </tr>
+            `;
+        });
+        html += '</tbody></table></div>';
+        panel.innerHTML = html;
+    }
+
+    async function createSeason() {
+        const fields = {
+            name: el('admin-season-name').value.trim(),
+            startsAt: localDatetimeToUtcIso(el('admin-season-starts-at').value),
+            endsAt: el('admin-season-ends-at').value ? localDatetimeToUtcIso(el('admin-season-ends-at').value) : null,
+            bonusCreditsRank1: parseInt(el('admin-season-bonus-credits-1').value, 10) || 0,
+            bonusCreditsRank2: parseInt(el('admin-season-bonus-credits-2').value, 10) || 0,
+            bonusCreditsRank3: parseInt(el('admin-season-bonus-credits-3').value, 10) || 0,
+            bonusReputationRank1: parseInt(el('admin-season-bonus-reputation-1').value, 10) || 0,
+            bonusReputationRank2: parseInt(el('admin-season-bonus-reputation-2').value, 10) || 0,
+            bonusReputationRank3: parseInt(el('admin-season-bonus-reputation-3').value, 10) || 0,
+        };
+        if (!fields.name || !fields.startsAt) {
+            showToast('Name und Start ausfüllen');
+            return;
+        }
+        try {
+            await adminFetch('/admin/seasons/create', { method: 'POST', body: fields });
+            showToast('Angelegt');
+            loadSeasons();
+        } catch (e) {
+            showToast(e.message);
+        }
+    }
+
+    async function deleteSeason(id) {
+        if (!confirm('Diese Saison wirklich unwiderruflich löschen? Zugehörige Events verlieren die Saison-Zuordnung.')) return;
+        try {
+            await adminFetch('/admin/seasons/delete', { method: 'POST', body: { id } });
+            showToast('Gelöscht');
+            loadSeasons();
         } catch (e) {
             showToast(e.message);
         }
@@ -577,6 +679,15 @@
         }
         const deleteBtn = evt.target.closest('[data-delete-event]');
         if (deleteBtn) deleteEvent(parseInt(deleteBtn.dataset.deleteEvent, 10));
+    });
+
+    el('admin-tab-seasons').addEventListener('click', evt => {
+        if (evt.target.closest('#admin-season-create-btn')) {
+            createSeason();
+            return;
+        }
+        const deleteBtn = evt.target.closest('[data-delete-season]');
+        if (deleteBtn) deleteSeason(parseInt(deleteBtn.dataset.deleteSeason, 10));
     });
 
     if (getToken()) {

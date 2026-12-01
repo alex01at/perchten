@@ -1225,7 +1225,8 @@ final class GameEngine
         try {
             $stmt = $pdo->query(
                 "SELECT id, max_winners, reward_credits, reward_reputation,
-                        reward_holz, reward_fell, reward_metall, reward_pigment
+                        reward_holz, reward_fell, reward_metall, reward_pigment,
+                        season_id, is_finale
                  FROM events WHERE resolved = 0 AND application_deadline <= UTC_TIMESTAMP()"
             );
 
@@ -1276,10 +1277,132 @@ final class GameEngine
                     }
                     throw $e;
                 }
+
+                if ($event['season_id'] !== null && (int) $event['is_finale'] === 1) {
+                    self::resolveSeason($pdo, (int) $event['season_id']);
+                }
             }
         } finally {
             $pdo->query("SELECT RELEASE_LOCK('perchten_event_resolution')")->fetchColumn();
         }
+    }
+
+    /**
+     * Wird vom Finale-Event einer Saison ausgelöst (resolveDueEvents()), läuft innerhalb
+     * derselben GET_LOCK-Sperre - keine eigene Sperre nötig. Rangliste kommt aus den bereits
+     * aufgelösten event_results der Saison, nicht aus clubs.reputation (das ist eine
+     * Lifetime-Summe über alle Saisons).
+     */
+    private static function resolveSeason(PDO $pdo, int $seasonId): void
+    {
+        $pdo->beginTransaction();
+        try {
+            $seasonStmt = $pdo->prepare('SELECT * FROM seasons WHERE id = ? AND resolved = 0 FOR UPDATE');
+            $seasonStmt->execute([$seasonId]);
+            $season = $seasonStmt->fetch();
+            if ($season === false) {
+                $pdo->rollBack();
+                return;
+            }
+
+            $rankStmt = $pdo->prepare(
+                'SELECT er.club_id, SUM(er.reward_reputation_awarded) AS rep
+                 FROM event_results er JOIN events e ON e.id = er.event_id
+                 WHERE e.season_id = ? AND er.outcome = "won"
+                 GROUP BY er.club_id ORDER BY rep DESC'
+            );
+            $rankStmt->execute([$seasonId]);
+            $ranking = $rankStmt->fetchAll();
+
+            $bonusCredits = [
+                1 => (int) $season['bonus_credits_rank1'],
+                2 => (int) $season['bonus_credits_rank2'],
+                3 => (int) $season['bonus_credits_rank3'],
+            ];
+            $bonusRep = [
+                1 => (int) $season['bonus_reputation_rank1'],
+                2 => (int) $season['bonus_reputation_rank2'],
+                3 => (int) $season['bonus_reputation_rank3'],
+            ];
+
+            foreach ($ranking as $i => $row) {
+                $rank = $i + 1;
+                $bc = $bonusCredits[$rank] ?? 0;
+                $br = $bonusRep[$rank] ?? 0;
+
+                $pdo->prepare(
+                    'INSERT INTO season_results
+                        (season_id, club_id, rank_position, reputation_earned, bonus_credits_awarded, bonus_reputation_awarded)
+                     VALUES (?, ?, ?, ?, ?, ?)'
+                )->execute([$seasonId, $row['club_id'], $rank, (int) $row['rep'], $bc, $br]);
+
+                if ($bc > 0 || $br > 0) {
+                    $pdo->prepare('UPDATE clubs SET credits = credits + ?, reputation = reputation + ? WHERE id = ?')
+                        ->execute([$bc, $br, $row['club_id']]);
+                }
+            }
+
+            $pdo->prepare('UPDATE seasons SET resolved = 1 WHERE id = ?')->execute([$seasonId]);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Laufende Saison + Top-10-Rangliste für /api/state. Rangliste ist Lese-Snapshot aus
+     * event_results, kein eigener Zähler - bei resolved Saisons gibt es keine mehr (null),
+     * die eingefrorene Endrangliste liegt dann in season_results (aktuell nur Admin-seitig
+     * relevant, kein Spieler-Endpunkt dafür vorgesehen).
+     */
+    private static function currentSeasonOverview(PDO $pdo, int $ownClubId): ?array
+    {
+        $stmt = $pdo->query('SELECT * FROM seasons WHERE resolved = 0 ORDER BY starts_at DESC LIMIT 1');
+        $season = $stmt->fetch();
+        if ($season === false) {
+            return null;
+        }
+
+        $rankStmt = $pdo->prepare(
+            'SELECT c.id AS club_id, c.name, COALESCE(SUM(er.reward_reputation_awarded), 0) AS rep
+             FROM clubs c
+             LEFT JOIN event_results er ON er.club_id = c.id AND er.outcome = "won"
+                 AND er.event_id IN (SELECT id FROM events WHERE season_id = ?)
+             GROUP BY c.id HAVING rep > 0 ORDER BY rep DESC LIMIT 10'
+        );
+        $rankStmt->execute([$season['id']]);
+        $leaderboard = $rankStmt->fetchAll();
+
+        $finaleStmt = $pdo->prepare('SELECT id, slot_at FROM events WHERE season_id = ? AND is_finale = 1 LIMIT 1');
+        $finaleStmt->execute([$season['id']]);
+        $finale = $finaleStmt->fetch();
+
+        $ownRank = null;
+        foreach ($leaderboard as $i => $row) {
+            if ((int) $row['club_id'] === $ownClubId) {
+                $ownRank = $i + 1;
+                break;
+            }
+        }
+
+        return [
+            'id' => (int) $season['id'],
+            'name' => $season['name'],
+            'startsAt' => self::toEpoch($season['starts_at']),
+            'endsAt' => $season['ends_at'] !== null ? self::toEpoch($season['ends_at']) : null,
+            'finaleEventId' => $finale !== false ? (int) $finale['id'] : null,
+            'finaleSlotAt' => $finale !== false ? self::toEpoch($finale['slot_at']) : null,
+            'leaderboard' => array_values(array_map(fn ($r, $i) => [
+                'rank' => $i + 1,
+                'clubId' => (int) $r['club_id'],
+                'name' => $r['name'],
+                'reputation' => (int) $r['rep'],
+            ], $leaderboard, array_keys($leaderboard))),
+            'ownRank' => $ownRank,
+        ];
     }
 
     public static function listOpenEvents(PDO $pdo): array
@@ -1593,6 +1716,7 @@ final class GameEngine
 
             $result['role'] = 'obmann';
             $result['club'] = self::clubView($pdo, $club);
+            $result['season'] = self::currentSeasonOverview($pdo, (int) $club['id']);
             $result['applications'] = self::listApplications($pdo, $playerId)['applications'];
             $result['membership'] = $ownMembership !== false ? [
                 'id' => (int) $ownMembership['id'],
@@ -1618,6 +1742,7 @@ final class GameEngine
                 'status' => $membership['status'],
             ];
             $result['club'] = self::clubView($pdo, $club);
+            $result['season'] = self::currentSeasonOverview($pdo, (int) $club['id']);
 
             return $result;
         }
@@ -1649,6 +1774,7 @@ final class GameEngine
             ], $equipmentStmt->fetchAll()),
             'hasMaskeAndFell' => self::hasOwnMaskeAndFell($pdo, $playerId),
         ];
+        $result['season'] = self::currentSeasonOverview($pdo, 0);
 
         return $result;
     }

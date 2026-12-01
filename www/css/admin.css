@@ -126,6 +126,11 @@
 .admin-event-form > input, .admin-event-form > button {
     grid-column: 1 / -1;
 }
+.admin-checkbox-label {
+    flex-direction: row !important;
+    align-items: center;
+    gap: 8px !important;
+}
 
 @media (max-width: 600px) {
     .admin-event-form { grid-template-columns: 1fr; }

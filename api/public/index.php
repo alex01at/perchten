@@ -266,5 +266,20 @@ $router->post('/api/admin/events/delete', function (array $body) use ($pdo, $req
     Response::json(Admin::deleteEvent($pdo, (int) ($body['id'] ?? 0)));
 });
 
+$router->get('/api/admin/seasons', function () use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(Admin::listSeasons($pdo));
+});
+
+$router->post('/api/admin/seasons/create', function (array $body) use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(Admin::createSeason($pdo, $body));
+});
+
+$router->post('/api/admin/seasons/delete', function (array $body) use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(Admin::deleteSeason($pdo, (int) ($body['id'] ?? 0)));
+});
+
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 $router->dispatch($_SERVER['REQUEST_METHOD'], $path);

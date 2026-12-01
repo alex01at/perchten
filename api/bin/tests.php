@@ -937,6 +937,152 @@ foreach ($stateAfterColor['body']['maskTransforms'] as $t) {
 check($facepaintTransform !== null && $facepaintTransform['color'] === '#2e4a6b',
     'state() liefert die gespeicherte Bemalungs-Farbe zurück');
 
+// --- Test 20: Saison mit Finale + Vereins-Rangliste ---
+
+echo "Test 20: Saison mit Finale + Vereins-Rangliste\n";
+
+$seasonProbe = registerPlayer($createdDeviceIds, 'seasonprobe');
+$stateNoSeason = apiCall('GET', '/api/state', null, $seasonProbe['token']);
+check($stateNoSeason['body']['season'] === null, 'Ohne laufende Saison liefert state() season=null');
+
+$suffix = bin2hex(random_bytes(3));
+$seasonName = 'Testsaison ' . $suffix;
+$seasonCreate = apiCall('POST', '/api/admin/seasons/create', [
+    'name' => $seasonName,
+    'startsAt' => gmdate('Y-m-d\TH:i:s\Z', time() - 3600),
+    'bonusCreditsRank1' => 200, 'bonusCreditsRank2' => 100, 'bonusCreditsRank3' => 0,
+    'bonusReputationRank1' => 20, 'bonusReputationRank2' => 10, 'bonusReputationRank3' => 0,
+], $adminToken);
+check($seasonCreate['status'] === 200, 'Saison angelegt');
+
+$seasonsList = apiCall('GET', '/api/admin/seasons', null, $adminToken);
+$season = null;
+foreach ($seasonsList['body']['seasons'] as $s) {
+    if ($s['name'] === $seasonName) $season = $s;
+}
+check($season !== null && $season['resolved'] === false, 'Saison erscheint in der Admin-Liste, noch nicht aufgelöst');
+$seasonId = $season['id'];
+
+// Zwei dedizierte Test-Vereine - NICHT bestehende Vereine der Dev-DB verwenden (siehe Lektion aus
+// Test 13/4321-Credits-Vorfall, Projekt-Memory).
+$clubA = registerPlayer($createdDeviceIds, 'seasonclubA');
+giveStarterGear($pdo, $clubA['deviceId']);
+apiCall('POST', '/api/club/found', ['name' => 'Saison-Verein-A ' . $suffix], $clubA['token']);
+$clubAIdStmt = $pdo->prepare('SELECT id FROM clubs WHERE obmann_player_id = (SELECT id FROM players WHERE device_id = ?)');
+$clubAIdStmt->execute([$clubA['deviceId']]);
+$clubAId = (int) $clubAIdStmt->fetchColumn();
+
+$clubB = registerPlayer($createdDeviceIds, 'seasonclubB');
+giveStarterGear($pdo, $clubB['deviceId']);
+apiCall('POST', '/api/club/found', ['name' => 'Saison-Verein-B ' . $suffix], $clubB['token']);
+$clubBIdStmt = $pdo->prepare('SELECT id FROM clubs WHERE obmann_player_id = (SELECT id FROM players WHERE device_id = ?)');
+$clubBIdStmt->execute([$clubB['deviceId']]);
+$clubBId = (int) $clubBIdStmt->fetchColumn();
+
+$seasonSlot = gmdate('Y-m-d\TH:i:s\Z', time() + 2 * 86400);
+$seasonDeadline = gmdate('Y-m-d\TH:i:s\Z', time() + 86400);
+
+$eventACreate = apiCall('POST', '/api/admin/events/create', [
+    'name' => 'Saison-Event-A ' . $suffix, 'tier' => 1,
+    'slotAt' => $seasonSlot, 'applicationDeadline' => $seasonDeadline,
+    'rewardReputation' => 15, 'seasonId' => $seasonId,
+], $adminToken);
+check($eventACreate['status'] === 200, 'Saison-Event A erstellt');
+
+$eventBCreate = apiCall('POST', '/api/admin/events/create', [
+    'name' => 'Saison-Event-B ' . $suffix, 'tier' => 1,
+    'slotAt' => $seasonSlot, 'applicationDeadline' => $seasonDeadline,
+    'rewardReputation' => 5, 'seasonId' => $seasonId,
+], $adminToken);
+check($eventBCreate['status'] === 200, 'Saison-Event B erstellt');
+
+$finaleWithoutSeason = apiCall('POST', '/api/admin/events/create', [
+    'name' => 'Finale ohne Saison ' . $suffix, 'tier' => 1,
+    'slotAt' => $seasonSlot, 'applicationDeadline' => $seasonDeadline,
+    'isFinale' => true,
+], $adminToken);
+check($finaleWithoutSeason['status'] === 422, 'Finale-Event ohne Saison abgelehnt (422)');
+
+$finaleCreate = apiCall('POST', '/api/admin/events/create', [
+    'name' => 'Saison-Finale ' . $suffix, 'tier' => 3,
+    'slotAt' => $seasonSlot, 'applicationDeadline' => $seasonDeadline,
+    'seasonId' => $seasonId, 'isFinale' => true,
+], $adminToken);
+check($finaleCreate['status'] === 200, 'Finale-Event für die Saison erstellt');
+
+$secondFinale = apiCall('POST', '/api/admin/events/create', [
+    'name' => 'Zweites Finale ' . $suffix, 'tier' => 3,
+    'slotAt' => $seasonSlot, 'applicationDeadline' => $seasonDeadline,
+    'seasonId' => $seasonId, 'isFinale' => true,
+], $adminToken);
+check($secondFinale['status'] === 422, 'Zweites Finale-Event für dieselbe Saison abgelehnt (422)');
+
+$adminEventsList2 = apiCall('GET', '/api/admin/events', null, $adminToken);
+$eventAId = $eventBId = $finaleId = null;
+foreach ($adminEventsList2['body']['events'] as $e) {
+    if ($e['name'] === 'Saison-Event-A ' . $suffix) $eventAId = $e['id'];
+    if ($e['name'] === 'Saison-Event-B ' . $suffix) $eventBId = $e['id'];
+    if ($e['name'] === 'Saison-Finale ' . $suffix) $finaleId = $e['id'];
+}
+check($eventAId !== null && $eventBId !== null && $finaleId !== null, 'Alle drei Saison-Events in der Admin-Liste gefunden');
+
+$applyA = apiCall('POST', '/api/events/apply', ['eventId' => $eventAId], $clubA['token']);
+check($applyA['status'] === 200, 'Verein A bewirbt sich für Event A');
+$applyB = apiCall('POST', '/api/events/apply', ['eventId' => $eventBId], $clubB['token']);
+check($applyB['status'] === 200, 'Verein B bewirbt sich für Event B');
+
+// Nur A/B-Fristen vorspulen, Finale bleibt zunächst offen - damit die Rangliste während der
+// laufenden Saison geprüft werden kann, bevor das Finale sie einfriert.
+$pdo->prepare('UPDATE events SET application_deadline = UTC_TIMESTAMP() - INTERVAL 1 MINUTE WHERE id IN (?, ?)')
+    ->execute([$eventAId, $eventBId]);
+apiCall('GET', '/api/state', null, $clubA['token']);
+
+$stateClubA = apiCall('GET', '/api/state', null, $clubA['token']);
+$leaderboard = $stateClubA['body']['season']['leaderboard'] ?? [];
+check($stateClubA['body']['season']['id'] === $seasonId
+    && count($leaderboard) === 2
+    && $leaderboard[0]['clubId'] === $clubAId && $leaderboard[0]['reputation'] === 15
+    && $leaderboard[1]['clubId'] === $clubBId && $leaderboard[1]['reputation'] === 5,
+    'Laufende Rangliste zeigt Verein A vor Verein B, sortiert nach in der Saison gewonnener Reputation');
+check($stateClubA['body']['season']['ownRank'] === 1, 'Eigener Rang (Verein A) korrekt als Platz 1 ausgewiesen');
+
+// Jetzt das Finale auflösen -> löst zusätzlich die Saison selbst auf.
+$pdo->prepare('UPDATE events SET application_deadline = UTC_TIMESTAMP() - INTERVAL 1 MINUTE WHERE id = ?')->execute([$finaleId]);
+apiCall('GET', '/api/state', null, $clubA['token']);
+
+$seasonResolvedStmt = $pdo->prepare('SELECT resolved FROM seasons WHERE id = ?');
+$seasonResolvedStmt->execute([$seasonId]);
+check((int) $seasonResolvedStmt->fetchColumn() === 1, 'Saison nach Finale-Auflösung als abgeschlossen markiert');
+
+$seasonResultsStmt = $pdo->prepare(
+    'SELECT club_id, rank_position, reputation_earned, bonus_credits_awarded, bonus_reputation_awarded
+     FROM season_results WHERE season_id = ? ORDER BY rank_position ASC'
+);
+$seasonResultsStmt->execute([$seasonId]);
+$seasonResults = $seasonResultsStmt->fetchAll(PDO::FETCH_ASSOC);
+check(count($seasonResults) === 2
+    && (int) $seasonResults[0]['club_id'] === $clubAId && (int) $seasonResults[0]['rank_position'] === 1
+    && (int) $seasonResults[0]['reputation_earned'] === 15
+    && (int) $seasonResults[0]['bonus_credits_awarded'] === 200 && (int) $seasonResults[0]['bonus_reputation_awarded'] === 20
+    && (int) $seasonResults[1]['club_id'] === $clubBId && (int) $seasonResults[1]['rank_position'] === 2
+    && (int) $seasonResults[1]['reputation_earned'] === 5
+    && (int) $seasonResults[1]['bonus_credits_awarded'] === 100 && (int) $seasonResults[1]['bonus_reputation_awarded'] === 10,
+    'Endrangliste korrekt eingefroren, Boni nach Platz gestaffelt (200/20 für Platz 1, 100/10 für Platz 2)');
+
+$clubsFinalStmt = $pdo->prepare('SELECT credits, reputation FROM clubs WHERE id = ?');
+$clubsFinalStmt->execute([$clubAId]);
+$clubAFinal = $clubsFinalStmt->fetch(PDO::FETCH_ASSOC);
+check((int) $clubAFinal['reputation'] === 35 && (int) $clubAFinal['credits'] === 200,
+    'Verein A: 15 Ansehen aus Event-Sieg + 20 Saison-Bonus = 35, plus 200 Bonus-Credits gutgeschrieben');
+
+$clubsFinalStmt->execute([$clubBId]);
+$clubBFinal = $clubsFinalStmt->fetch(PDO::FETCH_ASSOC);
+check((int) $clubBFinal['reputation'] === 15 && (int) $clubBFinal['credits'] === 100,
+    'Verein B: 5 Ansehen aus Event-Sieg + 10 Saison-Bonus = 15, plus 100 Bonus-Credits gutgeschrieben');
+
+$stateAfterSeasonEnd = apiCall('GET', '/api/state', null, $clubA['token']);
+check($stateAfterSeasonEnd['body']['season'] === null, 'Nach Saisonende liefert state() wieder season=null');
+
 // --- Aufräumen -------------------------------------------------------------------------------
 
 if ($createdDeviceIds !== []) {
@@ -955,6 +1101,8 @@ if ($createdDeviceIds !== []) {
     }
 }
 $pdo->prepare('DELETE FROM events WHERE id = ?')->execute([$eventId]);
+$pdo->prepare('DELETE FROM seasons WHERE id = ?')->execute([$seasonId]);
+$pdo->prepare('DELETE FROM events WHERE id IN (?, ?, ?)')->execute([$eventAId, $eventBId, $finaleId]);
 // Admin-Tokens aus Test 13 räumen sich nicht von selbst auf (kein FK zu Testspielern) - alle
 // aus diesem Lauf erzeugten Tokens einfach komplett leeren, unkritisch in der Dev-DB.
 $pdo->exec('DELETE FROM admin_tokens');

@@ -462,6 +462,39 @@
         return m > 0 ? `noch ${m}m ${s}s` : `noch ${s}s`;
     }
 
+    function formatSeasonDate(epochSeconds) {
+        return new Date(epochSeconds * 1000).toLocaleDateString('de-AT', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    }
+
+    function seasonSectionMarkup(season, ownClubId) {
+        if (!season) return '';
+
+        const finaleText = season.finaleSlotAt
+            ? `Finale am ${formatSeasonDate(season.finaleSlotAt)}`
+            : 'Termin für das Finale steht noch nicht fest';
+
+        const rows = season.leaderboard.map(r => `
+            <div class="season-rank-row${r.clubId === ownClubId ? ' own-club' : ''}">
+                <span class="season-rank-position">${r.rank}.</span>
+                <span class="season-rank-name">${escapeHtml(r.name)}</span>
+                <span class="season-rank-rep">${r.reputation} Ansehen</span>
+            </div>
+        `).join('');
+
+        const ownRankNote = season.ownRank === null
+            ? '<p class="hint">Dein Verein ist noch nicht in der Rangliste - noch kein Sieg in dieser Saison.</p>'
+            : '';
+
+        return `
+            <div class="panel season-panel">
+                <h2>${escapeHtml(season.name)}</h2>
+                <div class="row-sub">${finaleText}</div>
+                ${rows || '<p class="hint">Noch kein Verein hat in dieser Saison ein Event gewonnen.</p>'}
+                ${ownRankNote}
+            </div>
+        `;
+    }
+
     function statusTag(status) {
         const label = { available: 'verfügbar', injured: 'verletzt', training: 'im Training' }[status] || status;
         return `<span class="status-tag ${status}">${label}</span>`;
@@ -726,6 +759,8 @@
                     ${club.members.length}/${club.memberCap} Mitglieder</div>
             </div>
         `;
+
+        html += seasonSectionMarkup(state.season, club.id);
 
         if (state.role === 'obmann' && state.applications && state.applications.length > 0) {
             html += '<div class="panel"><h2>Offene Bewerbungen</h2>';
