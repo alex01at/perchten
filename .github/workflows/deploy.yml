@@ -28,6 +28,13 @@ jobs:
           rsync -a --exclude 'config.js' --exclude 'config.production.js' www/ deploy-staging/
           cp www/config.production.js deploy-staging/config.js
 
+          # version.json fürs Versions-Badge unten rechts im Hauptbildschirm (www/js/app.js) -
+          # wird bewusst erst hier beim Deploy erzeugt (nicht eingecheckt), damit Commit-Hash und
+          # Zeitpunkt immer exakt zum gerade hochgeladenen Stand passen.
+          printf '{"commit":"%s","builtAt":"%s"}' \
+            "$(git rev-parse --short HEAD)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            > deploy-staging/version.json
+
       - name: Nach dem Server hochladen (FTPS)
         uses: SamKirkland/FTP-Deploy-Action@v4.3.5
         with:

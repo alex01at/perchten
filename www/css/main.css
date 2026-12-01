@@ -455,6 +455,17 @@ input {
 }
 .toast.visible { opacity: 1; }
 
+.version-badge {
+    position: fixed;
+    right: 8px;
+    bottom: calc(70px + env(safe-area-inset-bottom));
+    font-size: 10px;
+    color: var(--text-dim);
+    opacity: 0.55;
+    pointer-events: none;
+    z-index: 10;
+}
+
 /* --- Admin-Ankündigung --- */
 #announcement-banner {
     position: sticky;

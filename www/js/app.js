@@ -1215,6 +1215,20 @@
         el('announcement-banner').classList.add('hidden');
     });
 
+    // --- Versions-Badge ---------------------------------------------------------
+    // Wird nur vom Deploy-Workflow erzeugt (siehe .github/workflows/deploy.yml) und zeigt
+    // Commit-Kurzhash + Deploy-Zeitpunkt, damit nach einem Deploy auf einen Blick erkennbar ist,
+    // ob der Browser schon die neue Version lädt (statt eine alte, gecachte).
+    fetch('version.json', { cache: 'no-store' })
+        .then(res => res.ok ? res.json() : null)
+        .then(info => {
+            if (!info) return;
+            const d = new Date(info.builtAt);
+            const stamp = isNaN(d) ? '' : d.toLocaleString('de-AT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+            el('version-badge').textContent = `v${info.commit} · ${stamp}`;
+        })
+        .catch(() => {});
+
     // --- Start ----------------------------------------------------------------
 
     if (Api.getToken()) {
