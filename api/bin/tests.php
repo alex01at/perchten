@@ -1234,6 +1234,60 @@ completeTodaysQuests($pdo, $quester, $stateDay3['body']['quests']['items']);
 $stateDay3Done = apiCall('GET', '/api/state', null, $quester['token']);
 check($stateDay3Done['body']['quests']['streak'] === 1, 'Streak nach 2-Tage-Lücke ohne Abschluss fällt auf 1 zurück statt weiterzuzählen');
 
+// --- Test 22: Vereins-Lexikon / Vereinsrang ---
+
+echo "Test 22: Vereins-Lexikon / Vereinsrang\n";
+
+function setClubReputation(PDO $pdo, int $clubId, int $reputation): void
+{
+    $pdo->prepare('UPDATE clubs SET reputation = ? WHERE id = ?')->execute([$reputation, $clubId]);
+}
+
+$expectedLexikonTiers = [
+    [0, 'Neuer Verein'], [50, 'Anerkannter Verein'], [150, 'Respektierter Verein'],
+    [400, 'Bekannter Verein'], [800, 'Berühmter Verein'], [1500, 'Legendärer Verein'],
+];
+
+function checkLexikonState(array $lexikon, int $reputation, array $expectedTiers, string $label): void
+{
+    check(count($lexikon) === count($expectedTiers), "{$label}: genau " . count($expectedTiers) . ' Lexikon-Einträge');
+    foreach ($lexikon as $i => $entry) {
+        [$minRep, $rankName] = $expectedTiers[$i];
+        check($entry['minReputation'] === $minRep && $entry['rankName'] === $rankName,
+            "{$label}: Eintrag {$i} hat minReputation={$minRep}, rankName={$rankName}");
+        $shouldBeUnlocked = $reputation >= $minRep;
+        check($entry['unlocked'] === $shouldBeUnlocked, "{$label}: Eintrag {$i} unlocked={$shouldBeUnlocked}");
+        if ($shouldBeUnlocked) {
+            check($entry['body'] !== null, "{$label}: Eintrag {$i} zeigt Textkörper, wenn freigeschaltet");
+        } else {
+            check($entry['body'] === null, "{$label}: Eintrag {$i} verbirgt Textkörper, wenn gesperrt");
+        }
+    }
+}
+
+$lexikoner = registerPlayer($createdDeviceIds, 'lexikoner');
+giveStarterGear($pdo, $lexikoner['deviceId']);
+$lexikonFound = apiCall('POST', '/api/club/found', ['name' => 'Lexikon-Testverein ' . bin2hex(random_bytes(2))], $lexikoner['token']);
+$lexikonClubId = (int) $lexikonFound['body']['clubId'];
+
+// Grenzwerte je Schwelle: knapp drunter / genau drauf, um die >=-Semantik zu pinnen.
+foreach ([0, 49, 50, 149, 150, 399, 400, 799, 800, 1499, 1500, 9999] as $rep) {
+    setClubReputation($pdo, $lexikonClubId, $rep);
+    $state = apiCall('GET', '/api/state', null, $lexikoner['token']);
+    checkLexikonState($state['body']['lexikon'], $rep, $expectedLexikonTiers, "Ansehen={$rep}");
+
+    $expectedRankName = $expectedLexikonTiers[0][1];
+    foreach ($expectedLexikonTiers as [$minRep, $rankName]) {
+        if ($rep >= $minRep) $expectedRankName = $rankName;
+    }
+    check($state['body']['club']['rankName'] === $expectedRankName, "Ansehen={$rep}: club.rankName = {$expectedRankName}");
+}
+
+// Spieler ohne Verein: wie Ansehen=0 behandelt, nur die erste Stufe freigeschaltet.
+$noClubPlayer = registerPlayer($createdDeviceIds, 'nolexikon');
+$noClubState = apiCall('GET', '/api/state', null, $noClubPlayer['token']);
+checkLexikonState($noClubState['body']['lexikon'], 0, $expectedLexikonTiers, 'Ohne Verein');
+
 // --- Aufräumen -------------------------------------------------------------------------------
 
 if ($createdDeviceIds !== []) {

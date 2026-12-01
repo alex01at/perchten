@@ -519,6 +519,29 @@
         `;
     }
 
+    function lexikonSectionMarkup(lexikon) {
+        if (!lexikon || lexikon.length === 0) return '';
+
+        const rows = lexikon.map(e => e.unlocked ? `
+            <div class="lexikon-entry">
+                <div class="lexikon-title">${escapeHtml(e.title)}</div>
+                <div class="lexikon-body">${escapeHtml(e.body)}</div>
+            </div>
+        ` : `
+            <div class="lexikon-entry locked">
+                <div class="lexikon-title">${escapeHtml(e.title)}</div>
+                <div class="lexikon-teaser">🔒 ab ${escapeHtml(e.rankName)} (${e.minReputation} Ansehen)</div>
+            </div>
+        `).join('');
+
+        return `
+            <div class="panel lexikon-panel">
+                <h2>Vereins-Lexikon</h2>
+                ${rows}
+            </div>
+        `;
+    }
+
     function statusTag(status) {
         const label = { available: 'verfügbar', injured: 'verletzt', training: 'im Training' }[status] || status;
         return `<span class="status-tag ${status}">${label}</span>`;
@@ -612,6 +635,7 @@
 
         el('club-choice-panel').classList.toggle('hidden', !ready);
         el('onboarding-quests').innerHTML = questsSectionMarkup(state.quests);
+        el('onboarding-lexikon').innerHTML = lexikonSectionMarkup(state.lexikon);
         renderShop();
 
         const list = el('club-list');
@@ -622,7 +646,7 @@
             row.innerHTML = `
                 <div>
                     <div class="name">${escapeHtml(c.name)}</div>
-                    <div class="meta">Level ${c.level} · ${c.memberCount}/${c.memberCap} Mitglieder · Ansehen ${c.reputation}</div>
+                    <div class="meta">${escapeHtml(c.rankName)} · Level ${c.level} · ${c.memberCount}/${c.memberCap} Mitglieder · Ansehen ${c.reputation}</div>
                 </div>
                 <button class="btn" data-apply="${c.id}">Bewerben</button>
             `;
@@ -780,13 +804,14 @@
             </div>
             <div class="panel">
                 <h2>${escapeHtml(club.name)}</h2>
-                <div class="row-sub">Level ${club.level} · Werkstatt Lv. ${club.workshopLevel} ·
+                <div class="row-sub">${escapeHtml(club.rankName)} · Level ${club.level} · Werkstatt Lv. ${club.workshopLevel} ·
                     ${club.members.length}/${club.memberCap} Mitglieder</div>
             </div>
         `;
 
         html += questsSectionMarkup(state.quests);
         html += seasonSectionMarkup(state.season, club.id);
+        html += lexikonSectionMarkup(state.lexikon);
 
         if (state.role === 'obmann' && state.applications && state.applications.length > 0) {
             html += '<div class="panel"><h2>Offene Bewerbungen</h2>';

@@ -1696,6 +1696,45 @@ final class GameEngine
         ], $stmt->fetchAll())];
     }
 
+    /** Alle Rang-/Lexikon-Stufen, aufsteigend nach min_reputation (bewusst kein separates
+        sort_order - die Schwelle ist zugleich die Sortierung, siehe Migration 018). */
+    private static function lexikonTiers(PDO $pdo): array
+    {
+        return $pdo->query('SELECT * FROM lexikon_entries ORDER BY min_reputation ASC')->fetchAll();
+    }
+
+    /** Name der höchsten erreichten Rang-Stufe - Migration 018 garantiert immer eine Zeile mit
+        min_reputation=0, daher kann $tiers hier nicht leer sein. */
+    private static function rankNameFor(array $tiers, int $reputation): string
+    {
+        $name = $tiers[0]['rank_name'] ?? 'Neuer Verein';
+        foreach ($tiers as $tier) {
+            if ($reputation >= (int) $tier['min_reputation']) {
+                $name = $tier['rank_name'];
+            }
+        }
+
+        return $name;
+    }
+
+    /** Gesperrte Stufen zeigen nur Titel/Rang/Schwelle als Teaser, nie den Textkörper - gleiche
+        "Client nie vertrauen"-Haltung wie maskVariantAllowed(). */
+    private static function lexikonOverview(array $tiers, int $reputation): array
+    {
+        return array_map(function ($t) use ($reputation) {
+            $unlocked = $reputation >= (int) $t['min_reputation'];
+
+            return [
+                'id' => (int) $t['id'],
+                'minReputation' => (int) $t['min_reputation'],
+                'rankName' => $t['rank_name'],
+                'title' => $t['title'],
+                'unlocked' => $unlocked,
+                'body' => $unlocked ? $t['body'] : null,
+            ];
+        }, $tiers);
+    }
+
     /**
      * variantKey=null setzt den Slot auf "Legacy" zurück (heutiges Aussehen, kein Overlay).
      * Validiert slot + Katalog-Existenz + Qualitätsvoraussetzung serverseitig - der Client-
@@ -1811,12 +1850,14 @@ final class GameEngine
              FROM clubs c LEFT JOIN club_members cm ON cm.club_id = c.id
              GROUP BY c.id ORDER BY c.reputation DESC'
         );
+        $tiers = self::lexikonTiers($pdo);
 
         return ['clubs' => array_map(fn ($c) => [
             'id' => (int) $c['id'],
             'name' => $c['name'],
             'level' => (int) $c['level'],
             'reputation' => (int) $c['reputation'],
+            'rankName' => self::rankNameFor($tiers, (int) $c['reputation']),
             'memberCount' => (int) $c['member_count'],
             'memberCap' => self::memberCap($pdo, (int) $c['level']),
         ], $stmt->fetchAll())];
@@ -1832,6 +1873,7 @@ final class GameEngine
         $ownMaskeQuality = self::ownMaskeQuality($pdo, $playerId);
         $clampMaskVariant = fn (?string $key, string $slot): ?string =>
             $key !== null && self::maskVariantAllowed($pdo, $slot, $key, $ownMaskeQuality) ? $key : null;
+        $lexikonTiers = self::lexikonTiers($pdo);
 
         $result = [
             'player' => [
@@ -1851,11 +1893,13 @@ final class GameEngine
         if ($club !== false) {
             $club = self::advanceClub($pdo, $club);
             $ownMembership = self::findMembership($pdo, $playerId);
+            $rankName = self::rankNameFor($lexikonTiers, (int) $club['reputation']);
 
             $result['role'] = 'obmann';
-            $result['club'] = self::clubView($pdo, $club);
+            $result['club'] = self::clubView($pdo, $club, $rankName);
             $result['season'] = self::currentSeasonOverview($pdo, (int) $club['id']);
             $result['quests'] = self::dailyQuestsOverview($pdo, $playerId, true);
+            $result['lexikon'] = self::lexikonOverview($lexikonTiers, (int) $club['reputation']);
             $result['applications'] = self::listApplications($pdo, $playerId)['applications'];
             $result['membership'] = $ownMembership !== false ? [
                 'id' => (int) $ownMembership['id'],
@@ -1872,6 +1916,7 @@ final class GameEngine
             $clubStmt = $pdo->prepare('SELECT * FROM clubs WHERE id = ?');
             $clubStmt->execute([$membership['club_id']]);
             $club = self::advanceClub($pdo, $clubStmt->fetch());
+            $rankName = self::rankNameFor($lexikonTiers, (int) $club['reputation']);
 
             $result['role'] = 'mitglied';
             $result['membership'] = [
@@ -1880,9 +1925,10 @@ final class GameEngine
                 'level' => (int) $membership['level'],
                 'status' => $membership['status'],
             ];
-            $result['club'] = self::clubView($pdo, $club);
+            $result['club'] = self::clubView($pdo, $club, $rankName);
             $result['season'] = self::currentSeasonOverview($pdo, (int) $club['id']);
             $result['quests'] = self::dailyQuestsOverview($pdo, $playerId, true);
+            $result['lexikon'] = self::lexikonOverview($lexikonTiers, (int) $club['reputation']);
 
             return $result;
         }
@@ -1916,11 +1962,12 @@ final class GameEngine
         ];
         $result['season'] = self::currentSeasonOverview($pdo, 0);
         $result['quests'] = self::dailyQuestsOverview($pdo, $playerId, false);
+        $result['lexikon'] = self::lexikonOverview($lexikonTiers, 0);
 
         return $result;
     }
 
-    private static function clubView(PDO $pdo, array $club): array
+    private static function clubView(PDO $pdo, array $club, string $rankName): array
     {
         $membersStmt = $pdo->prepare('SELECT * FROM club_members WHERE club_id = ? ORDER BY joined_at ASC');
         $membersStmt->execute([$club['id']]);
@@ -1942,6 +1989,7 @@ final class GameEngine
             'id' => (int) $club['id'],
             'name' => $club['name'],
             'level' => (int) $club['level'],
+            'rankName' => $rankName,
             'memberCap' => self::memberCap($pdo, (int) $club['level']),
             'workshopLevel' => (int) $club['workshop_level'],
             'reputation' => (int) $club['reputation'],
