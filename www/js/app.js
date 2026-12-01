@@ -495,6 +495,30 @@
         `;
     }
 
+    function questsSectionMarkup(quests) {
+        if (!quests || quests.items.length === 0) return '';
+
+        const rows = quests.items.map(q => `
+            <div class="quest-row${q.completed ? ' completed' : ''}">
+                <span class="quest-check">${q.completed ? '✓' : '○'}</span>
+                <span class="quest-label">${escapeHtml(q.label)}</span>
+                <span class="quest-progress">${q.progress}/${q.target}</span>
+            </div>
+        `).join('');
+
+        const streakText = quests.streak > 0
+            ? `🔥 ${quests.streak} Tag${quests.streak === 1 ? '' : 'e'} in Folge`
+            : 'Schließe alle Tagesquests ab, um eine Serie zu starten';
+
+        return `
+            <div class="panel quest-panel">
+                <h2>Tagesquests</h2>
+                <div class="row-sub quest-streak">${streakText}</div>
+                ${rows}
+            </div>
+        `;
+    }
+
     function statusTag(status) {
         const label = { available: 'verfügbar', injured: 'verletzt', training: 'im Training' }[status] || status;
         return `<span class="status-tag ${status}">${label}</span>`;
@@ -587,6 +611,7 @@
         el('p-pigment').textContent = personal.pigment;
 
         el('club-choice-panel').classList.toggle('hidden', !ready);
+        el('onboarding-quests').innerHTML = questsSectionMarkup(state.quests);
         renderShop();
 
         const list = el('club-list');
@@ -760,6 +785,7 @@
             </div>
         `;
 
+        html += questsSectionMarkup(state.quests);
         html += seasonSectionMarkup(state.season, club.id);
 
         if (state.role === 'obmann' && state.applications && state.applications.length > 0) {

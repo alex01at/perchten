@@ -82,6 +82,23 @@ final class GameEngine
     private const COLORMATCH_CONSOLATION_MIN = 5;
     private const COLORMATCH_ROUND_COOLDOWN_SECONDS = 20;
 
+    // Tägliche Quests: Pool ist bewusst im Code fixiert (wie die Minispiel-Konstanten oben),
+    // kein Admin-UI dafür nötig. "chat" braucht eine Vereinsmitgliedschaft, der Rest geht auch
+    // ohne Verein. quest_date ist ein echter UTC-Kalendertag, UNABHÄNGIG von gameSpeed() - ein
+    // Tageswechsel soll sich wie ein echter Tag anfühlen, nicht wie beschleunigte Spielzeit.
+    private const DAILY_QUEST_POOL = [
+        'chop'       => ['target' => 3, 'label' => 'Holz hacken',        'requiresClub' => false],
+        'fell'       => ['target' => 2, 'label' => 'Fell striegeln',     'requiresClub' => false],
+        'forge'      => ['target' => 2, 'label' => 'Schmieden',          'requiresClub' => false],
+        'colormatch' => ['target' => 2, 'label' => 'Farben merken',      'requiresClub' => false],
+        'chat'       => ['target' => 1, 'label' => 'Im Chat schreiben',  'requiresClub' => true],
+    ];
+    private const DAILY_QUEST_COUNT = 3;
+    private const DAILY_QUEST_REWARD_PER_RESOURCE = 5;
+    private const DAILY_QUEST_STREAK_BASE = 10;
+    private const DAILY_QUEST_STREAK_STEP = 5;
+    private const DAILY_QUEST_STREAK_CAP_DAYS = 7;
+
     private static function gameSpeed(): float
     {
         static $config = null;
@@ -255,6 +272,7 @@ final class GameEngine
 
         $pdo->prepare('INSERT INTO club_chat_messages (club_id, player_id, body) VALUES (?, ?, ?)')
             ->execute([$clubId, $playerId, $body]);
+        self::progressDailyQuest($pdo, $playerId, 'chat');
 
         return ['status' => 'ok'];
     }
@@ -283,6 +301,122 @@ final class GameEngine
             'body' => $m['body'],
             'createdAt' => self::toEpoch($m['created_at']),
         ], $stmt->fetchAll())];
+    }
+
+    // --- Tägliche Quests -------------------------------------------------------------------
+
+    /**
+     * Liest die heutigen Quests des Spielers, generiert sie bei Bedarf neu (einmal pro
+     * UTC-Kalendertag, nicht bei jedem Aufruf). $inClub steuert, ob der Pool die
+     * vereinspflichtige Quest ("chat") enthalten darf.
+     */
+    private static function ensureDailyQuests(PDO $pdo, int $playerId, bool $inClub): array
+    {
+        $stmt = $pdo->prepare('SELECT * FROM player_daily_quests WHERE player_id = ? AND quest_date = UTC_DATE() ORDER BY id ASC');
+        $stmt->execute([$playerId]);
+        $rows = $stmt->fetchAll();
+
+        if ($rows === []) {
+            $eligibleKeys = array_keys(array_filter(
+                self::DAILY_QUEST_POOL,
+                fn (array $def) => $inClub || !$def['requiresClub']
+            ));
+            shuffle($eligibleKeys);
+            $chosenKeys = array_slice($eligibleKeys, 0, self::DAILY_QUEST_COUNT);
+
+            foreach ($chosenKeys as $key) {
+                $pdo->prepare(
+                    'INSERT INTO player_daily_quests (player_id, quest_date, quest_key, target) VALUES (?, UTC_DATE(), ?, ?)'
+                )->execute([$playerId, $key, self::DAILY_QUEST_POOL[$key]['target']]);
+            }
+
+            $stmt->execute([$playerId]);
+            $rows = $stmt->fetchAll();
+        }
+
+        return $rows;
+    }
+
+    /** Wird am Ende der jeweiligen Spieler-Aktion aufgerufen (siehe swingChop/finishFellRound/etc.). */
+    private static function progressDailyQuest(PDO $pdo, int $playerId, string $questKey, int $amount = 1): void
+    {
+        $pdo->prepare(
+            'UPDATE player_daily_quests SET progress = LEAST(target, progress + ?)
+             WHERE player_id = ? AND quest_date = UTC_DATE() AND quest_key = ? AND completed = 0'
+        )->execute([$amount, $playerId, $questKey]);
+
+        $stmt = $pdo->prepare(
+            'SELECT * FROM player_daily_quests WHERE player_id = ? AND quest_date = UTC_DATE() AND quest_key = ?'
+        );
+        $stmt->execute([$playerId, $questKey]);
+        $row = $stmt->fetch();
+
+        if ($row === false || (int) $row['completed'] === 1 || (int) $row['progress'] < (int) $row['target']) {
+            return;
+        }
+
+        $pdo->prepare('UPDATE player_daily_quests SET completed = 1 WHERE id = ?')->execute([$row['id']]);
+        foreach (['holz', 'fell', 'metall', 'pigment'] as $material) {
+            self::creditResource($pdo, $playerId, $material, self::DAILY_QUEST_REWARD_PER_RESOURCE);
+        }
+
+        $countStmt = $pdo->prepare(
+            'SELECT COUNT(*) AS total, SUM(completed) AS done FROM player_daily_quests WHERE player_id = ? AND quest_date = UTC_DATE()'
+        );
+        $countStmt->execute([$playerId]);
+        $counts = $countStmt->fetch();
+
+        if ((int) $counts['total'] > 0 && (int) $counts['total'] === (int) $counts['done']) {
+            self::resolveDailyStreak($pdo, $playerId);
+        }
+    }
+
+    /** Eskalierender Tagesabschluss-Bonus, wenn an einem Tag ALLE zugewiesenen Quests fertig wurden. */
+    private static function resolveDailyStreak(PDO $pdo, int $playerId): void
+    {
+        $stmt = $pdo->prepare('SELECT quest_streak_current, quest_streak_last_date FROM players WHERE id = ? FOR UPDATE');
+        $stmt->execute([$playerId]);
+        $row = $stmt->fetch();
+
+        $lastDateStmt = $pdo->query('SELECT UTC_DATE() AS today, UTC_DATE() - INTERVAL 1 DAY AS yesterday');
+        $dates = $lastDateStmt->fetch();
+
+        if ($row['quest_streak_last_date'] === $dates['today']) {
+            return; // heute schon belohnt
+        }
+
+        $newStreak = $row['quest_streak_last_date'] === $dates['yesterday'] ? (int) $row['quest_streak_current'] + 1 : 1;
+        $bonusDay = min($newStreak, self::DAILY_QUEST_STREAK_CAP_DAYS);
+        $bonusPerResource = self::DAILY_QUEST_STREAK_BASE + ($bonusDay - 1) * self::DAILY_QUEST_STREAK_STEP;
+
+        $pdo->prepare(
+            'UPDATE players SET holz = holz + ?, fell = fell + ?, metall = metall + ?, pigment = pigment + ?,
+             quest_streak_current = ?, quest_streak_last_date = UTC_DATE() WHERE id = ?'
+        )->execute([$bonusPerResource, $bonusPerResource, $bonusPerResource, $bonusPerResource, $newStreak, $playerId]);
+    }
+
+    public static function dailyQuestsOverview(PDO $pdo, int $playerId, bool $inClub): array
+    {
+        $rows = self::ensureDailyQuests($pdo, $playerId, $inClub);
+
+        $streakStmt = $pdo->prepare('SELECT quest_streak_current FROM players WHERE id = ?');
+        $streakStmt->execute([$playerId]);
+        $streak = (int) $streakStmt->fetchColumn();
+
+        $items = array_map(fn ($r) => [
+            'key' => $r['quest_key'],
+            'label' => self::DAILY_QUEST_POOL[$r['quest_key']]['label'],
+            'target' => (int) $r['target'],
+            'progress' => (int) $r['progress'],
+            'completed' => (bool) $r['completed'],
+        ], $rows);
+
+        return [
+            'date' => self::now()->format('Y-m-d'),
+            'streak' => $streak,
+            'items' => $items,
+            'allCompletedToday' => $items !== [] && !in_array(false, array_column($items, 'completed'), true),
+        ];
     }
 
     // --- Admin-Ankündigungen --------------------------------------------------------------
@@ -432,6 +566,7 @@ final class GameEngine
                 'UPDATE players SET chop_swings_used = ?, chop_round_started_at = ? WHERE id = ?'
             )->execute([$swingsUsed, $roundOver ? null : $player['chop_round_started_at'], $playerId]);
             self::creditResource($pdo, $playerId, 'holz', $reward);
+            self::progressDailyQuest($pdo, $playerId, 'chop');
 
             $pdo->commit();
         } catch (Throwable $e) {
@@ -525,6 +660,7 @@ final class GameEngine
 
             $pdo->prepare('UPDATE players SET fell_round_started_at = NULL WHERE id = ?')->execute([$playerId]);
             self::creditResource($pdo, $playerId, 'fell', $reward);
+            self::progressDailyQuest($pdo, $playerId, 'fell');
 
             $pdo->commit();
         } catch (Throwable $e) {
@@ -685,6 +821,7 @@ final class GameEngine
                 $playerId,
             ]);
             self::creditResource($pdo, $playerId, 'metall', $reward);
+            self::progressDailyQuest($pdo, $playerId, 'forge');
 
             $pdo->commit();
         } catch (Throwable $e) {
@@ -805,6 +942,7 @@ final class GameEngine
                 $pdo->prepare('UPDATE players SET colormatch_sequence = NULL, colormatch_round = 0 WHERE id = ?')
                     ->execute([$playerId]);
                 self::creditResource($pdo, $playerId, 'pigment', $reward);
+                self::progressDailyQuest($pdo, $playerId, 'colormatch');
             }
 
             $pdo->commit();
@@ -1717,6 +1855,7 @@ final class GameEngine
             $result['role'] = 'obmann';
             $result['club'] = self::clubView($pdo, $club);
             $result['season'] = self::currentSeasonOverview($pdo, (int) $club['id']);
+            $result['quests'] = self::dailyQuestsOverview($pdo, $playerId, true);
             $result['applications'] = self::listApplications($pdo, $playerId)['applications'];
             $result['membership'] = $ownMembership !== false ? [
                 'id' => (int) $ownMembership['id'],
@@ -1743,6 +1882,7 @@ final class GameEngine
             ];
             $result['club'] = self::clubView($pdo, $club);
             $result['season'] = self::currentSeasonOverview($pdo, (int) $club['id']);
+            $result['quests'] = self::dailyQuestsOverview($pdo, $playerId, true);
 
             return $result;
         }
@@ -1775,6 +1915,7 @@ final class GameEngine
             'hasMaskeAndFell' => self::hasOwnMaskeAndFell($pdo, $playerId),
         ];
         $result['season'] = self::currentSeasonOverview($pdo, 0);
+        $result['quests'] = self::dailyQuestsOverview($pdo, $playerId, false);
 
         return $result;
     }

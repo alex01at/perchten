@@ -1083,6 +1083,157 @@ check((int) $clubBFinal['reputation'] === 15 && (int) $clubBFinal['credits'] ===
 $stateAfterSeasonEnd = apiCall('GET', '/api/state', null, $clubA['token']);
 check($stateAfterSeasonEnd['body']['season'] === null, 'Nach Saisonende liefert state() wieder season=null');
 
+// --- Test 21: Tägliche Quests mit Streak ---
+
+echo "Test 21: Tägliche Quests mit Streak\n";
+
+// Erfüllt genau EINE Einheit Fortschritt der übergebenen Quest (per echtem Endpunkt, keine
+// Direkt-Manipulation der progress-Spalte) und liefert die vom Server zurückgemeldete eigene
+// Minispiel-Belohnung zurück (NICHT die Quest-Belohnung selbst) - damit lässt sich der
+// Ressourcen-Zuwachs später exakt zerlegen, ohne auf eine erzwungene Zufalls-Zone angewiesen zu
+// sein (anders als Test 9, hier reicht die vom Server gemeldete reward, egal welche Zone traf).
+function advanceQuestUnit(PDO $pdo, array $player, string $key, int $iteration): int
+{
+    // Cooldown-Spalte der jeweiligen Runde IMMER zurückdatieren, nicht nur ab der zweiten
+    // Wiederholung - der Testspieler kann dieselbe Minispiel-Art schon an einem vorherigen
+    // simulierten Tag benutzt haben, dessen Cooldown real noch nicht abgelaufen ist (gleicher
+    // Kalendertag in echter Zeit, nur quest_date wurde künstlich zurückdatiert).
+    $cooldownColumn = [
+        'chop' => 'last_chop_round_at', 'fell' => 'last_fell_round_at',
+        'forge' => 'last_forge_round_at', 'colormatch' => 'last_colormatch_round_at',
+    ][$key];
+    if ($iteration === 0) {
+        $pdo->prepare("UPDATE players SET {$cooldownColumn} = UTC_TIMESTAMP() - INTERVAL 1 HOUR WHERE device_id = ?")
+            ->execute([$player['deviceId']]);
+    }
+
+    switch ($key) {
+        case 'chop':
+            if ($iteration === 0) {
+                apiCall('POST', '/api/personal/chop/start', [], $player['token']);
+            }
+            $res = apiCall('POST', '/api/personal/chop/swing', [], $player['token']);
+            return (int) $res['body']['reward'];
+
+        case 'fell':
+            if ($iteration > 0) {
+                $pdo->prepare('UPDATE players SET last_fell_round_at = UTC_TIMESTAMP() - INTERVAL 1 HOUR WHERE device_id = ?')
+                    ->execute([$player['deviceId']]);
+            }
+            apiCall('POST', '/api/personal/fell/start', [], $player['token']);
+            $res = apiCall('POST', '/api/personal/fell/finish', ['spotsCleared' => 7], $player['token']);
+            return (int) $res['body']['reward'];
+
+        case 'forge':
+            if ($iteration === 0) {
+                apiCall('POST', '/api/personal/forge/start', [], $player['token']);
+            }
+            $res = apiCall('POST', '/api/personal/forge/hammer', [], $player['token']);
+            return (int) $res['body']['reward'];
+
+        case 'colormatch':
+            if ($iteration > 0) {
+                $pdo->prepare('UPDATE players SET last_colormatch_round_at = UTC_TIMESTAMP() - INTERVAL 1 HOUR WHERE device_id = ?')
+                    ->execute([$player['deviceId']]);
+            }
+            apiCall('POST', '/api/personal/colormatch/start', [], $player['token']);
+            // taps=[] weicht IMMER von der erwarteten (nichtleeren) Folge ab -> Runde endet sofort
+            // als "Scheitern" mit mind. Trostpreis - unabhängig von der zufälligen Serverfolge.
+            $res = apiCall('POST', '/api/personal/colormatch/submit', ['taps' => []], $player['token']);
+            return (int) ($res['body']['reward'] ?? 0);
+
+        default:
+            throw new RuntimeException("Unerwarteter Quest-Key: {$key}");
+    }
+}
+
+const QUEST_KEY_MATERIAL = ['chop' => 'holz', 'fell' => 'fell', 'forge' => 'metall', 'colormatch' => 'pigment'];
+
+/** Erfüllt ALLE heute zugewiesenen Quests vollständig, liefert die Summe der eigenen Minispiel-Belohnungen je Material. */
+function completeTodaysQuests(PDO $pdo, array $player, array $items): array
+{
+    $ownRewardByMaterial = ['holz' => 0, 'fell' => 0, 'metall' => 0, 'pigment' => 0];
+    foreach ($items as $item) {
+        $material = QUEST_KEY_MATERIAL[$item['key']];
+        for ($i = 0; $i < $item['target']; $i++) {
+            $ownRewardByMaterial[$material] += advanceQuestUnit($pdo, $player, $item['key'], $i);
+        }
+    }
+
+    return $ownRewardByMaterial;
+}
+
+function resourcesOf(PDO $pdo, string $deviceId): array
+{
+    $stmt = $pdo->prepare('SELECT holz, fell, metall, pigment FROM players WHERE device_id = ?');
+    $stmt->execute([$deviceId]);
+
+    return array_map('intval', $stmt->fetch(PDO::FETCH_ASSOC));
+}
+
+$quester = registerPlayer($createdDeviceIds, 'quester');
+
+$stateDay0 = apiCall('GET', '/api/state', null, $quester['token']);
+$itemsDay1 = $stateDay0['body']['quests']['items'];
+check(count($itemsDay1) === 3, 'Es werden genau 3 Tagesquests zugewiesen');
+check($stateDay0['body']['quests']['streak'] === 0, 'Streak startet bei 0');
+check(!in_array('chat', array_column($itemsDay1, 'key'), true), 'Ohne Verein wird die Chat-Quest nicht zugewiesen');
+
+$before1 = resourcesOf($pdo, $quester['deviceId']);
+$ownReward1 = completeTodaysQuests($pdo, $quester, $itemsDay1);
+$after1 = resourcesOf($pdo, $quester['deviceId']);
+
+$stateDay1Done = apiCall('GET', '/api/state', null, $quester['token']);
+check($stateDay1Done['body']['quests']['allCompletedToday'] === true, 'Nach Erfüllen aller 3 Quests: allCompletedToday = true');
+check($stateDay1Done['body']['quests']['streak'] === 1, 'Streak nach dem ersten vollständigen Tag = 1');
+
+$expectedBonusPerResourceDay1 = 10; // DAILY_QUEST_STREAK_BASE, Tag 1
+foreach (['holz', 'fell', 'metall', 'pigment'] as $material) {
+    $expectedDelta = $ownReward1[$material] + 3 * 5 /* Einzel-Quest-Belohnung je Quest */ + $expectedBonusPerResourceDay1;
+    check($after1[$material] - $before1[$material] === $expectedDelta,
+        "Tag 1: {$material}-Zuwachs = eigene Minispiel-Belohnung ({$ownReward1[$material]}) + 3x5 Quest-Bonus + 10 Streak-Bonus = {$expectedDelta}");
+}
+
+// Tageswechsel simulieren: heutige Quest-Zeilen + letztes Streak-Datum auf "gestern" zurückdatieren.
+$pdo->prepare(
+    "UPDATE player_daily_quests pdq JOIN players p ON p.id = pdq.player_id
+     SET pdq.quest_date = UTC_DATE() - INTERVAL 1 DAY WHERE p.device_id = ? AND pdq.quest_date = UTC_DATE()"
+)->execute([$quester['deviceId']]);
+$pdo->prepare('UPDATE players SET quest_streak_last_date = UTC_DATE() - INTERVAL 1 DAY WHERE device_id = ?')
+    ->execute([$quester['deviceId']]);
+
+$stateDay2 = apiCall('GET', '/api/state', null, $quester['token']);
+$itemsDay2 = $stateDay2['body']['quests']['items'];
+check(count($itemsDay2) === 3 && !in_array(true, array_column($itemsDay2, 'completed'), true),
+    'Nach simuliertem Tageswechsel: 3 neue, unerfüllte Quests für heute');
+
+$before2 = resourcesOf($pdo, $quester['deviceId']);
+$ownReward2 = completeTodaysQuests($pdo, $quester, $itemsDay2);
+$after2 = resourcesOf($pdo, $quester['deviceId']);
+
+$stateDay2Done = apiCall('GET', '/api/state', null, $quester['token']);
+check($stateDay2Done['body']['quests']['streak'] === 2, 'Streak nach zwei aufeinanderfolgenden vollständigen Tagen = 2');
+
+$expectedBonusPerResourceDay2 = 15; // BASE(10) + STEP(5) * (Tag2 - 1)
+foreach (['holz', 'fell', 'metall', 'pigment'] as $material) {
+    $expectedDelta = $ownReward2[$material] + 3 * 5 + $expectedBonusPerResourceDay2;
+    check($after2[$material] - $before2[$material] === $expectedDelta,
+        "Tag 2: {$material}-Zuwachs enthält eskalierten Streak-Bonus (15 statt 10)");
+}
+
+// Lückentest: 2 Tage Sprung OHNE dazwischenliegenden Abschluss -> Streak muss auf 1 zurückfallen.
+$pdo->prepare(
+    "UPDATE player_daily_quests pdq JOIN players p ON p.id = pdq.player_id
+     SET pdq.quest_date = UTC_DATE() - INTERVAL 2 DAY WHERE p.device_id = ? AND pdq.quest_date = UTC_DATE()"
+)->execute([$quester['deviceId']]);
+$pdo->prepare('UPDATE players SET quest_streak_last_date = UTC_DATE() - INTERVAL 2 DAY WHERE device_id = ?')
+    ->execute([$quester['deviceId']]);
+
+$stateDay3 = apiCall('GET', '/api/state', null, $quester['token']);
+completeTodaysQuests($pdo, $quester, $stateDay3['body']['quests']['items']);
+$stateDay3Done = apiCall('GET', '/api/state', null, $quester['token']);
+check($stateDay3Done['body']['quests']['streak'] === 1, 'Streak nach 2-Tage-Lücke ohne Abschluss fällt auf 1 zurück statt weiterzuzählen');
+
 // --- Aufräumen -------------------------------------------------------------------------------
 
 if ($createdDeviceIds !== []) {
