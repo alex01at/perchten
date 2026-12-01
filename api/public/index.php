@@ -212,6 +212,12 @@ $router->post('/api/admin/clubs/update', function (array $body) use ($pdo, $requ
     Response::json(Admin::updateClubResources($pdo, $clubId, $body));
 });
 
+$router->get('/api/admin/clubs/chat', function () use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    $clubId = (int) ($_GET['clubId'] ?? 0);
+    Response::json(Admin::listClubChatMessages($pdo, $clubId));
+});
+
 $router->get('/api/admin/equipment-catalog', function () use ($pdo, $requireAdmin) {
     $requireAdmin();
     Response::json(Admin::listEquipmentCatalog($pdo));

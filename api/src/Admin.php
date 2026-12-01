@@ -141,6 +141,28 @@ final class Admin
         return ['status' => 'ok'];
     }
 
+    public static function listClubChatMessages(PDO $pdo, int $clubId): array
+    {
+        if (!self::rowExists($pdo, 'clubs', 'id', $clubId)) {
+            Response::error('Verein nicht gefunden', 404);
+        }
+
+        $stmt = $pdo->prepare(
+            'SELECT m.id, m.body, m.created_at, p.username
+             FROM club_chat_messages m JOIN players p ON p.id = m.player_id
+             WHERE m.club_id = ? ORDER BY m.id DESC LIMIT 200'
+        );
+        $stmt->execute([$clubId]);
+        $rows = array_reverse($stmt->fetchAll());
+
+        return ['messages' => array_map(fn ($m) => [
+            'id' => (int) $m['id'],
+            'username' => $m['username'],
+            'body' => $m['body'],
+            'createdAt' => $m['created_at'],
+        ], $rows)];
+    }
+
     public static function listEquipmentCatalog(PDO $pdo): array
     {
         $stmt = $pdo->query(

@@ -183,12 +183,51 @@
                     <td data-label="Pigment"><input type="number" min="0" data-field="pigment" value="${c.pigment}"></td>
                     <td data-label="Kasse"><input type="number" min="0" data-field="credits" value="${c.credits}"></td>
                     <td data-label="Ansehen"><input type="number" min="0" data-field="reputation" value="${c.reputation}"></td>
-                    <td data-label=""><button class="btn primary admin-save-btn" data-save-club="${c.id}">Speichern</button></td>
+                    <td data-label="">
+                        <button class="btn primary admin-save-btn" data-save-club="${c.id}">Speichern</button>
+                        <button class="btn" data-show-chat="${c.id}" data-chat-name="${escapeHtml(c.name)}">Chat</button>
+                    </td>
                 </tr>
             `;
         });
         html += '</tbody></table></div>';
         panel.innerHTML = html;
+    }
+
+    async function showClubChat(clubId, clubName) {
+        const overlay = document.createElement('div');
+        overlay.className = 'admin-modal-overlay';
+        overlay.innerHTML = `
+            <div class="admin-modal">
+                <h2>Vereinschat: ${escapeHtml(clubName)}</h2>
+                <div class="admin-chat-messages"><p class="hint">Lädt…</p></div>
+                <button class="btn" data-close-chat>Schließen</button>
+            </div>
+        `;
+        document.body.appendChild(overlay);
+
+        const close = () => overlay.remove();
+        overlay.addEventListener('click', evt => {
+            if (evt.target === overlay || evt.target.closest('[data-close-chat]')) close();
+        });
+
+        const box = overlay.querySelector('.admin-chat-messages');
+        try {
+            const data = await adminFetch(`/admin/clubs/chat?clubId=${clubId}`);
+            if (data.messages.length === 0) {
+                box.innerHTML = '<p class="hint">Noch keine Nachrichten.</p>';
+                return;
+            }
+            box.innerHTML = data.messages.map(m => `
+                <div class="admin-chat-row">
+                    <span class="admin-chat-meta">${escapeHtml(m.username)} · ${escapeHtml(m.createdAt)}</span>
+                    <span class="admin-chat-body">${escapeHtml(m.body)}</span>
+                </div>
+            `).join('');
+            box.scrollTop = box.scrollHeight;
+        } catch (e) {
+            box.innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`;
+        }
     }
 
     async function saveClub(clubId, row) {
@@ -651,6 +690,9 @@
     el('admin-tab-clubs').addEventListener('click', evt => {
         const saveBtn = evt.target.closest('[data-save-club]');
         if (saveBtn) saveClub(parseInt(saveBtn.dataset.saveClub, 10), saveBtn.closest('tr'));
+
+        const chatBtn = evt.target.closest('[data-show-chat]');
+        if (chatBtn) showClubChat(parseInt(chatBtn.dataset.showChat, 10), chatBtn.dataset.chatName);
     });
 
     el('admin-tab-catalog').addEventListener('click', evt => {
