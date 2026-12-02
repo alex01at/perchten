@@ -1274,6 +1274,53 @@ final class GameEngine
         return ['queueId' => (int) $pdo->lastInsertId()];
     }
 
+    /**
+     * Zweiter, teurerer Weg zu Ausrüstung neben queueWorkshopItem(): kein Material, keine
+     * Zeitverkettung - sofort gegen Kasse, direkt in club_equipment. Ersetzt die Material-Route
+     * NICHT, sie bleibt die günstigere/langsamere Alternative (siehe Migration 021-Kommentar:
+     * Qualität 3 kostet bewusst mehr als ein einzelner Tier-3-Event-Sieg).
+     */
+    public static function buyClubEquipmentWithCredits(PDO $pdo, int $obmannPlayerId, int $equipmentTypeId, int $qualityLevel): array
+    {
+        if ($qualityLevel < 1 || $qualityLevel > 3) {
+            Response::error('Ungültige Qualitätsstufe', 422);
+        }
+
+        $pdo->beginTransaction();
+
+        try {
+            $club = self::lockOwnClub($pdo, $obmannPlayerId);
+            $club = self::advanceClub($pdo, $club);
+
+            $levelStmt = $pdo->prepare('SELECT * FROM equipment_levels WHERE equipment_type_id = ? AND quality_level = ?');
+            $levelStmt->execute([$equipmentTypeId, $qualityLevel]);
+            $level = $levelStmt->fetch();
+            if ($level === false) {
+                $pdo->rollBack();
+                Response::error('Unbekannte Ausrüstung/Qualitätsstufe', 404);
+            }
+
+            $cost = (int) $level['cost_credits'];
+            if ($club['credits'] < $cost) {
+                $pdo->rollBack();
+                Response::error('Nicht genug Kasse', 422);
+            }
+
+            $pdo->prepare('UPDATE clubs SET credits = credits - ? WHERE id = ?')->execute([$cost, $club['id']]);
+            $pdo->prepare('INSERT INTO club_equipment (club_id, equipment_type_id, quality_level) VALUES (?, ?, ?)')
+                ->execute([$club['id'], $equipmentTypeId, $qualityLevel]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['status' => 'ok'];
+    }
+
     public static function assignEquipment(PDO $pdo, int $obmannPlayerId, int $equipmentId, ?int $memberId): array
     {
         $pdo->beginTransaction();
@@ -1365,6 +1412,88 @@ final class GameEngine
 
     // --- Veranstaltungen / Buchungen ------------------------------------------
 
+    private const EVENT_PREP_BASELINE_WEIGHT = 30.0;
+    private const EVENT_PREP_MEMBER_LEVEL_WEIGHT = 8.0;
+    private const EVENT_PREP_POTION_BONUS_DEFAULT = 60;
+
+    /**
+     * Vorbereitungs-Score eines Vereins zum Auflösungszeitpunkt - bewusst MONOTON (Summe des
+     * jeweils BESTEN Leistungswerts je besessener Ausrüstungsart, nicht Durchschnitt), damit
+     * zusätzlicher Besitz den Score nie senkt. $minMembers begrenzt die Mitglieder-Zählung auf
+     * die Top-Level verfügbarer Mitglieder (nicht alle) - ein Verein mit vielen Anfängern soll
+     * nicht automatisch schlechter dastehen als einer mit wenigen starken. $preparationBonus
+     * kommt vom optionalen Vorbereitungs-Trank (siehe applyToEvent()) und gilt nur für diese eine
+     * Bewerbung. EVENT_PREP_BASELINE_WEIGHT garantiert JEDEM zugelassenen Bewerber ein Gewicht
+     * > 0 - Direction-A-Entscheidung war eine gewichtete Lotterie statt Determinismus, daher darf
+     * kein zugelassener Bewerber eine Gewinnchance von praktisch 0 haben.
+     */
+    private static function clubPreparationScore(PDO $pdo, int $clubId, int $minMembers, int $preparationBonus): float
+    {
+        $equipStmt = $pdo->prepare(
+            'SELECT SUM(best) FROM (
+                SELECT MAX(el.performance_value) AS best
+                FROM club_equipment ce
+                JOIN equipment_levels el ON el.equipment_type_id = ce.equipment_type_id AND el.quality_level = ce.quality_level
+                WHERE ce.club_id = ? GROUP BY ce.equipment_type_id
+            ) x'
+        );
+        $equipStmt->execute([$clubId]);
+        $equipmentScore = (float) ($equipStmt->fetchColumn() ?? 0);
+
+        $minMembers = max(1, $minMembers);
+        $memberStmt = $pdo->prepare(
+            'SELECT level FROM club_members WHERE club_id = ? AND status = "available" ORDER BY level DESC LIMIT ?'
+        );
+        $memberStmt->bindValue(1, $clubId, PDO::PARAM_INT);
+        $memberStmt->bindValue(2, $minMembers, PDO::PARAM_INT);
+        $memberStmt->execute();
+        $memberLevelWeight = GameConfig::get($pdo, 'EVENT_PREP_MEMBER_LEVEL_WEIGHT', self::EVENT_PREP_MEMBER_LEVEL_WEIGHT);
+        $memberScore = array_sum($memberStmt->fetchAll(PDO::FETCH_COLUMN)) * $memberLevelWeight;
+
+        $baseline = GameConfig::get($pdo, 'EVENT_PREP_BASELINE_WEIGHT', self::EVENT_PREP_BASELINE_WEIGHT);
+
+        return $baseline + $equipmentScore + $memberScore + $preparationBonus;
+    }
+
+    /**
+     * Gewichtete Ziehung ohne Zurücklegen: wiederholt einen Bewerber proportional zu seinem
+     * Gewicht aus dem verbleibenden Pool ziehen, bis $maxWinners Plätze belegt sind oder keine
+     * Bewerber mehr übrig sind. Reine Funktion (kein PDO, kein Response::error) - bewusst so
+     * gehalten, damit tests.php sie direkt in einer engen Schleife aufrufen kann, ohne über die
+     * HTTP-API zu müssen.
+     *
+     * @param array<int,float> $clubWeights clubId => Gewicht
+     * @return array<int> gezogene clubIds, Reihenfolge = Ziehungsreihenfolge
+     */
+    public static function weightedWinnerSelection(array $clubWeights, int $maxWinners): array
+    {
+        $pool = $clubWeights;
+        $winners = [];
+
+        while (count($winners) < $maxWinners && $pool !== []) {
+            $total = array_sum($pool);
+            if ($total <= 0) {
+                // Sollte wegen der Baseline nie vorkommen - Sicherheitsnetz: gleichverteilt ziehen.
+                $pickKey = array_rand($pool);
+            } else {
+                $roll = random_int(0, (int) ($total * 1000000)) / 1000000;
+                $cumulative = 0.0;
+                $pickKey = array_key_first($pool);
+                foreach ($pool as $clubId => $weight) {
+                    $cumulative += $weight;
+                    if ($roll <= $cumulative) {
+                        $pickKey = $clubId;
+                        break;
+                    }
+                }
+            }
+            $winners[] = $pickKey;
+            unset($pool[$pickKey]);
+        }
+
+        return $winners;
+    }
+
     /**
      * Läuft am Anfang JEDER Anfrage: löst alle Events auf, deren Bewerbungsfrist abgelaufen ist.
      * Über GET_LOCK serialisiert, damit nicht zwei parallele Anfragen dieselbe Auslosung doppelt
@@ -1376,7 +1505,7 @@ final class GameEngine
 
         try {
             $stmt = $pdo->query(
-                "SELECT id, max_winners, reward_credits, reward_reputation,
+                "SELECT id, min_members, max_winners, reward_credits, reward_reputation,
                         reward_holz, reward_fell, reward_metall, reward_pigment,
                         season_id, is_finale
                  FROM events WHERE resolved = 0 AND application_deadline <= UTC_TIMESTAMP()"
@@ -1385,12 +1514,20 @@ final class GameEngine
             foreach ($stmt->fetchAll() as $event) {
                 $pdo->beginTransaction();
                 try {
-                    $appsStmt = $pdo->prepare('SELECT club_id FROM event_applications WHERE event_id = ?');
+                    $appsStmt = $pdo->prepare('SELECT club_id, preparation_bonus FROM event_applications WHERE event_id = ?');
                     $appsStmt->execute([$event['id']]);
-                    $clubIds = $appsStmt->fetchAll(PDO::FETCH_COLUMN);
+                    $applications = $appsStmt->fetchAll();
 
-                    shuffle($clubIds);
-                    $winners = array_slice($clubIds, 0, (int) $event['max_winners']);
+                    $clubWeights = [];
+                    foreach ($applications as $app) {
+                        $clubId = (int) $app['club_id'];
+                        $clubWeights[$clubId] = self::clubPreparationScore(
+                            $pdo, $clubId, (int) $event['min_members'], (int) $app['preparation_bonus']
+                        );
+                    }
+                    $clubIds = array_keys($clubWeights);
+
+                    $winners = self::weightedWinnerSelection($clubWeights, (int) $event['max_winners']);
 
                     foreach ($clubIds as $clubId) {
                         $won = in_array($clubId, $winners, true);
@@ -1770,7 +1907,7 @@ final class GameEngine
         ], $stmt->fetchAll())];
     }
 
-    public static function applyToEvent(PDO $pdo, int $obmannPlayerId, int $eventId): array
+    public static function applyToEvent(PDO $pdo, int $obmannPlayerId, int $eventId, bool $usePreparationBoost = false): array
     {
         $pdo->beginTransaction();
 
@@ -1807,9 +1944,25 @@ final class GameEngine
                 Response::error('Ausrüstung nicht hochwertig genug', 422);
             }
 
+            // Vorbereitungs-Trank: Bestand VOR dem Bewerben prüfen, aber erst NACH erfolgreichem
+            // INSERT verbrauchen - bei einer Doppelbewerbung (409, Rollback) soll der Trank nicht
+            // verloren gehen.
+            $preparationBonus = 0;
+            if ($usePreparationBoost) {
+                $invStmt = $pdo->prepare(
+                    "SELECT quantity FROM club_inventory WHERE club_id = ? AND item_key = 'vorbereitungstrank' FOR UPDATE"
+                );
+                $invStmt->execute([$club['id']]);
+                if ((int) ($invStmt->fetchColumn() ?: 0) < 1) {
+                    $pdo->rollBack();
+                    Response::error('Kein Vorbereitungs-Trank vorhanden', 422);
+                }
+                $preparationBonus = (int) GameConfig::get($pdo, 'EVENT_PREP_POTION_BONUS', self::EVENT_PREP_POTION_BONUS_DEFAULT);
+            }
+
             try {
-                $pdo->prepare('INSERT INTO event_applications (event_id, club_id) VALUES (?, ?)')
-                    ->execute([$eventId, $club['id']]);
+                $pdo->prepare('INSERT INTO event_applications (event_id, club_id, preparation_bonus) VALUES (?, ?, ?)')
+                    ->execute([$eventId, $club['id'], $preparationBonus]);
             } catch (PDOException $e) {
                 if ((int) $e->getCode() === 23000 || str_contains($e->getMessage(), '1062')) {
                     $pdo->rollBack();
@@ -1817,6 +1970,108 @@ final class GameEngine
                 }
                 throw $e;
             }
+
+            if ($usePreparationBoost) {
+                $pdo->prepare(
+                    "UPDATE club_inventory SET quantity = quantity - 1 WHERE club_id = ? AND item_key = 'vorbereitungstrank'"
+                )->execute([$club['id']]);
+            }
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['status' => 'ok'];
+    }
+
+    // --- Vereins-Verbrauchsgegenstände (zwei feste, bewusst NICHT DB-katalogisierte Items) ------
+
+    private const CONSUMABLE_CATALOG = [
+        'eilauftrag' => ['name' => 'Eilauftrag', 'description' => 'Schließt den ältesten laufenden Werkstattauftrag sofort ab.', 'costCredits' => 70],
+        'vorbereitungstrank' => ['name' => 'Vorbereitungs-Trank', 'description' => 'Einmaliger Vorbereitungs-Score-Bonus bei der nächsten Event-Bewerbung (muss beim Bewerben aktiv eingesetzt werden).', 'costCredits' => 90],
+    ];
+
+    public static function consumableCatalog(): array
+    {
+        return ['consumableCatalog' => array_map(
+            fn ($key, $item) => ['itemKey' => $key] + $item,
+            array_keys(self::CONSUMABLE_CATALOG), self::CONSUMABLE_CATALOG
+        )];
+    }
+
+    public static function buyConsumable(PDO $pdo, int $obmannPlayerId, string $itemKey): array
+    {
+        if (!array_key_exists($itemKey, self::CONSUMABLE_CATALOG)) {
+            Response::error('Unbekannter Gegenstand', 404);
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $club = self::lockOwnClub($pdo, $obmannPlayerId);
+            $club = self::advanceClub($pdo, $club);
+
+            $cost = (int) self::CONSUMABLE_CATALOG[$itemKey]['costCredits'];
+            if ($club['credits'] < $cost) {
+                $pdo->rollBack();
+                Response::error('Nicht genug Kasse', 422);
+            }
+
+            $pdo->prepare('UPDATE clubs SET credits = credits - ? WHERE id = ?')->execute([$cost, $club['id']]);
+            $pdo->prepare(
+                'INSERT INTO club_inventory (club_id, item_key, quantity) VALUES (?, ?, 1)
+                 ON DUPLICATE KEY UPDATE quantity = quantity + 1'
+            )->execute([$club['id'], $itemKey]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['status' => 'ok'];
+    }
+
+    /**
+     * Schließt den ÄLTESTEN laufenden Werkstattauftrag sofort ab. Setzt finishes_at per SQL auf
+     * UTC_TIMESTAMP() und ruft settleDueWorkshopOrders() direkt auf, statt auf die nächste
+     * advanceClub()-Gelegenheit zu warten - der Aufruf soll SOFORT sichtbare Ausrüstung liefern.
+     * Spätere Aufträge in der Kette verschieben sich NICHT nach vorne: ihre finishes_at wurden
+     * beim Einreihen bereits relativ zum geplanten (nicht tatsächlichen) Abschluss des Vorgängers
+     * berechnet und bleiben unverändert - bewusst die einfachere der beiden möglichen Antworten.
+     */
+    public static function useEilauftrag(PDO $pdo, int $obmannPlayerId): array
+    {
+        $pdo->beginTransaction();
+        try {
+            $club = self::lockOwnClub($pdo, $obmannPlayerId);
+
+            $invStmt = $pdo->prepare(
+                "SELECT quantity FROM club_inventory WHERE club_id = ? AND item_key = 'eilauftrag' FOR UPDATE"
+            );
+            $invStmt->execute([$club['id']]);
+            if ((int) ($invStmt->fetchColumn() ?: 0) < 1) {
+                $pdo->rollBack();
+                Response::error('Kein Eilauftrag vorhanden', 422);
+            }
+
+            $orderStmt = $pdo->prepare('SELECT id FROM workshop_queue WHERE club_id = ? ORDER BY started_at ASC LIMIT 1 FOR UPDATE');
+            $orderStmt->execute([$club['id']]);
+            $orderId = $orderStmt->fetchColumn();
+            if ($orderId === false) {
+                $pdo->rollBack();
+                Response::error('Kein laufender Werkstattauftrag', 404);
+            }
+
+            $pdo->prepare("UPDATE club_inventory SET quantity = quantity - 1 WHERE club_id = ? AND item_key = 'eilauftrag'")
+                ->execute([$club['id']]);
+            $pdo->prepare('UPDATE workshop_queue SET finishes_at = UTC_TIMESTAMP() WHERE id = ?')->execute([$orderId]);
+            self::settleDueWorkshopOrders($pdo, (int) $club['id']);
 
             $pdo->commit();
         } catch (Throwable $e) {
@@ -1965,6 +2220,7 @@ final class GameEngine
             'costPigment' => (int) $e['cost_pigment'],
             'craftSeconds' => (int) $e['craft_seconds'],
             'performanceValue' => (int) $e['performance_value'],
+            'costCredits' => (int) $e['cost_credits'],
         ], $stmt->fetchAll())];
     }
 
@@ -2014,6 +2270,98 @@ final class GameEngine
             'name' => $v['name'],
             'minQualityLevel' => (int) $v['min_quality_level'],
         ], $stmt->fetchAll())];
+    }
+
+    // --- Vereins-Kosmetik: Banner + Vereinsfarbe (rein kosmetisch, gleiche Haltung wie
+    // mask_variants - nur per KAUF statt Qualitätsstufe freigeschaltet, einmal gekauft dauerhaft
+    // besessen und frei wählbar) --------------------------------------------------------------
+
+    public static function clubBannerCatalog(PDO $pdo): array
+    {
+        $stmt = $pdo->query('SELECT * FROM club_banners ORDER BY sort_order ASC');
+
+        return ['clubBannerCatalog' => array_map(fn ($b) => [
+            'bannerKey' => $b['banner_key'],
+            'name' => $b['name'],
+            'costCredits' => (int) $b['cost_credits'],
+        ], $stmt->fetchAll())];
+    }
+
+    public static function buyClubBanner(PDO $pdo, int $obmannPlayerId, string $bannerKey): array
+    {
+        $pdo->beginTransaction();
+        try {
+            $club = self::lockOwnClub($pdo, $obmannPlayerId);
+            $club = self::advanceClub($pdo, $club);
+
+            $bannerStmt = $pdo->prepare('SELECT * FROM club_banners WHERE banner_key = ?');
+            $bannerStmt->execute([$bannerKey]);
+            $banner = $bannerStmt->fetch();
+            if ($banner === false) {
+                $pdo->rollBack();
+                Response::error('Unbekanntes Banner', 404);
+            }
+
+            $cost = (int) $banner['cost_credits'];
+            if ($club['credits'] < $cost) {
+                $pdo->rollBack();
+                Response::error('Nicht genug Kasse', 422);
+            }
+
+            try {
+                $pdo->prepare('INSERT INTO club_owned_banners (club_id, banner_key) VALUES (?, ?)')
+                    ->execute([$club['id'], $bannerKey]);
+            } catch (PDOException $e) {
+                if ((int) $e->getCode() === 23000 || str_contains($e->getMessage(), '1062')) {
+                    $pdo->rollBack();
+                    Response::error('Banner bereits besessen', 409);
+                }
+                throw $e;
+            }
+
+            $pdo->prepare('UPDATE clubs SET credits = credits - ? WHERE id = ?')->execute([$cost, $club['id']]);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['status' => 'ok'];
+    }
+
+    /** bannerKey=null setzt kein Banner (Verein zeigt dann keines) - gleiches Muster wie
+        setMaskVariant(). Validiert Besitz serverseitig, der Client-Picker zeigt nur Besessenes. */
+    public static function setClubBanner(PDO $pdo, int $obmannPlayerId, ?string $bannerKey): array
+    {
+        $club = self::lockOwnClub($pdo, $obmannPlayerId);
+
+        if ($bannerKey !== null) {
+            $ownedStmt = $pdo->prepare('SELECT 1 FROM club_owned_banners WHERE club_id = ? AND banner_key = ?');
+            $ownedStmt->execute([$club['id'], $bannerKey]);
+            if ($ownedStmt->fetch() === false) {
+                Response::error('Banner nicht gekauft', 403);
+            }
+        }
+
+        $pdo->prepare('UPDATE clubs SET banner_key = ? WHERE id = ?')->execute([$bannerKey, $club['id']]);
+
+        return ['status' => 'ok'];
+    }
+
+    /** Gleiche Validierung wie die bestehende Bemalungs-Farbe bei Masken-Varianten. */
+    public static function setClubAccentColor(PDO $pdo, int $obmannPlayerId, ?string $color): array
+    {
+        $club = self::lockOwnClub($pdo, $obmannPlayerId);
+
+        if ($color !== null && !preg_match('/^#[0-9a-fA-F]{6}$/', $color)) {
+            Response::error('Ungültiges Farbformat', 422);
+        }
+
+        $pdo->prepare('UPDATE clubs SET accent_color = ? WHERE id = ?')->execute([$color, $club['id']]);
+
+        return ['status' => 'ok'];
     }
 
     /** Alle Rang-/Lexikon-Stufen, aufsteigend nach min_reputation (bewusst kein separates
@@ -2166,7 +2514,7 @@ final class GameEngine
     public static function listClubs(PDO $pdo): array
     {
         $stmt = $pdo->query(
-            'SELECT c.id, c.name, c.level, c.reputation, COUNT(cm.id) AS member_count
+            'SELECT c.id, c.name, c.level, c.reputation, c.banner_key, c.accent_color, COUNT(cm.id) AS member_count
              FROM clubs c LEFT JOIN club_members cm ON cm.club_id = c.id
              GROUP BY c.id ORDER BY c.reputation DESC'
         );
@@ -2180,6 +2528,8 @@ final class GameEngine
             'rankName' => self::rankNameFor($tiers, (int) $c['reputation']),
             'memberCount' => (int) $c['member_count'],
             'memberCap' => self::memberCap($pdo, (int) $c['level']),
+            'bannerKey' => $c['banner_key'],
+            'accentColor' => $c['accent_color'],
         ], $stmt->fetchAll())];
     }
 
@@ -2209,6 +2559,8 @@ final class GameEngine
             'maskTransforms' => self::maskTransformsForPlayer($pdo, $playerId),
             'openEvents' => self::listOpenEvents($pdo)['events'],
             'equipmentCatalog' => self::equipmentCatalog($pdo)['equipmentCatalog'],
+            'consumableCatalog' => self::consumableCatalog()['consumableCatalog'],
+            'clubBannerCatalog' => self::clubBannerCatalog($pdo)['clubBannerCatalog'],
             'announcements' => self::listActiveAnnouncements($pdo),
         ];
 
@@ -2511,6 +2863,17 @@ final class GameEngine
         $trainingStmt = $pdo->prepare('SELECT * FROM training_queue WHERE club_id = ? ORDER BY finishes_at ASC');
         $trainingStmt->execute([$club['id']]);
 
+        $inventoryStmt = $pdo->prepare('SELECT item_key, quantity FROM club_inventory WHERE club_id = ?');
+        $inventoryStmt->execute([$club['id']]);
+        $inventory = ['eilauftrag' => 0, 'vorbereitungstrank' => 0];
+        foreach ($inventoryStmt->fetchAll() as $row) {
+            $inventory[$row['item_key']] = (int) $row['quantity'];
+        }
+
+        $ownedBannersStmt = $pdo->prepare('SELECT banner_key FROM club_owned_banners WHERE club_id = ?');
+        $ownedBannersStmt->execute([$club['id']]);
+        $ownedBanners = $ownedBannersStmt->fetchAll(PDO::FETCH_COLUMN);
+
         return [
             'id' => (int) $club['id'],
             'name' => $club['name'],
@@ -2551,6 +2914,10 @@ final class GameEngine
                 'targetLevel' => (int) $t['target_level'],
                 'finishesAt' => self::toEpoch($t['finishes_at']),
             ], $trainingStmt->fetchAll()),
+            'inventory' => $inventory,
+            'ownedBanners' => $ownedBanners,
+            'bannerKey' => $club['banner_key'],
+            'accentColor' => $club['accent_color'],
         ];
     }
 }

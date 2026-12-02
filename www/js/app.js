@@ -712,8 +712,7 @@
         const personal = state.personal;
 
         const catalog = state.equipmentCatalog || [];
-        const maskeType = catalog.find(e => e.kind === 'maske' && e.qualityLevel === 1);
-        const fellType = catalog.find(e => e.kind === 'fell' && e.qualityLevel === 1);
+        const shopOptions = catalog.filter(e => e.qualityLevel === 1);
 
         const ownedCountByType = {};
         (personal.equipment || []).forEach(e => {
@@ -722,7 +721,7 @@
 
         const items = el('shop-items');
         items.innerHTML = '';
-        [maskeType, fellType].filter(Boolean).forEach(opt => {
+        shopOptions.forEach(opt => {
             const cost = [
                 opt.costHolz ? `${opt.costHolz}🪵` : '',
                 opt.costFell ? `${opt.costFell}🦫` : '',
@@ -836,15 +835,31 @@
             equipmentHasKind(ownEquipment, 'fell', kindMap)
         );
 
+        const bannerName = (state.clubBannerCatalog || []).find(b => b.bannerKey === club.bannerKey)?.name || '';
+
         let html = `
             <div class="panel" style="text-align: center;">
                 <div id="avatar-display-main">${avatarMarkup}</div>
                 <div class="row-sub">Dein Auftritt als ${state.membership ? roleName(state.membership.role) : '...'}</div>
             </div>
-            <div class="panel">
-                <h2>${escapeHtml(club.name)}</h2>
+            <div class="panel" style="${club.accentColor ? `border-color:${club.accentColor}` : ''}">
+                <h2>${bannerName ? escapeHtml(bannerName) + ' ' : ''}${escapeHtml(club.name)}</h2>
                 <div class="row-sub">${escapeHtml(club.rankName)} · Level ${club.level} · Werkstatt Lv. ${club.workshopLevel} ·
                     ${club.members.length}/${club.memberCap} Mitglieder</div>
+                ${state.role === 'obmann' ? `
+                    <div class="btn-row" style="flex-wrap: wrap; margin-top: 8px;">
+                        ${(state.clubBannerCatalog || []).map(b => {
+                            const owned = (club.ownedBanners || []).includes(b.bannerKey);
+                            return owned
+                                ? `<button class="btn ${club.bannerKey === b.bannerKey ? 'primary' : ''}" data-select-banner="${b.bannerKey}">${escapeHtml(b.name)}</button>`
+                                : `<button class="btn" data-buy-banner="${b.bannerKey}">${escapeHtml(b.name)} (${b.costCredits}💰)</button>`;
+                        }).join('')}
+                        ${club.bannerKey ? `<button class="btn" data-select-banner="">Kein Banner</button>` : ''}
+                    </div>
+                    <div class="row-sub" style="margin-top: 8px;">Vereinsfarbe:
+                        <input type="color" id="club-accent-color-input" value="${club.accentColor || '#e2792a'}">
+                    </div>
+                ` : ''}
             </div>
         `;
 
@@ -948,12 +963,28 @@
                         <div class="quality-row">
                             <span>${qualityName(lvl.qualityLevel)} <span class="row-sub">${cost}</span></span>
                             <button class="btn" data-craft="${typeId}" data-quality="${lvl.qualityLevel}">+1</button>
+                            ${lvl.costCredits > 0 ? `<button class="btn primary" data-buy-credits="${typeId}" data-quality="${lvl.qualityLevel}">Sofort (${lvl.costCredits}💰)</button>` : ''}
                         </div>
                     `;
                 });
                 html += '</div>';
             });
             html += '</div></div>';
+
+            html += '<div class="panel"><h2>Verbrauchsgegenstände</h2>';
+            (state.consumableCatalog || []).forEach(item => {
+                const owned = (club.inventory || {})[item.itemKey] || 0;
+                html += `
+                    <div class="quality-row">
+                        <span>${escapeHtml(item.name)} <span class="row-sub">${escapeHtml(item.description)} · Besitz: ${owned}</span></span>
+                        <button class="btn primary" data-buy-consumable="${item.itemKey}">Kaufen (${item.costCredits}💰)</button>
+                    </div>
+                `;
+            });
+            if ((club.inventory || {}).eilauftrag > 0 && club.workshopQueue.length > 0) {
+                html += '<button class="btn primary" id="use-eilauftrag-btn" style="width: 100%; margin-top: 8px;">Eilauftrag einsetzen</button>';
+            }
+            html += '</div>';
 
             if (club.workshopQueue.length > 0) {
                 html += '<div class="panel"><h2>In Arbeit</h2>';
@@ -1033,6 +1064,7 @@
                 ev.rewardMetall ? `${ev.rewardMetall}⚒️` : '',
                 ev.rewardPigment ? `${ev.rewardPigment}🎨` : '',
             ].filter(Boolean).join(' ');
+            const hasPotion = state.role === 'obmann' && ((state.club || {}).inventory || {}).vorbereitungstrank > 0;
             html += `
                 <div class="event-row">
                     <div class="row-main">
@@ -1040,6 +1072,7 @@
                         <span class="row-sub">min. ${ev.minMembers} Mitglieder, Qualität ab ${qualityName(ev.minEquipmentQuality)} ·
                             Belohnung: ${ev.rewardCredits} Kasse, ${ev.rewardReputation} Ansehen${materialReward ? ', ' + materialReward : ''} ·
                             ${ev.maxWinners} Platz/Plätze</span>
+                        ${hasPotion ? `<label class="row-sub"><input type="checkbox" data-use-potion-for="${ev.id}"> Vorbereitungs-Trank einsetzen</label>` : ''}
                     </div>
                     ${state.role === 'obmann' ? `<button class="btn primary" data-apply-event="${ev.id}">Bewerben</button>` : ''}
                 </div>
@@ -1358,6 +1391,68 @@
             return;
         }
 
+        const buyCreditsBtn = evt.target.closest('[data-buy-credits]');
+        if (buyCreditsBtn) {
+            try {
+                await Api.post('/workshop/buy-credits', {
+                    equipmentTypeId: parseInt(buyCreditsBtn.dataset.buyCredits, 10),
+                    qualityLevel: parseInt(buyCreditsBtn.dataset.quality, 10),
+                });
+                showToast('Sofort gekauft!');
+                await refresh();
+            } catch (e) {
+                showToast(e.message || 'Nicht genug Kasse');
+            }
+            return;
+        }
+
+        const buyConsumableBtn = evt.target.closest('[data-buy-consumable]');
+        if (buyConsumableBtn) {
+            try {
+                await Api.post('/club/consumables/buy', { itemKey: buyConsumableBtn.dataset.buyConsumable });
+                showToast('Gekauft!');
+                await refresh();
+            } catch (e) {
+                showToast(e.message || 'Nicht genug Kasse');
+            }
+            return;
+        }
+
+        if (evt.target.closest('#use-eilauftrag-btn')) {
+            try {
+                await Api.post('/club/consumables/eilauftrag', {});
+                showToast('Auftrag sofort fertiggestellt!');
+                await refresh();
+            } catch (e) {
+                showToast(e.message || 'Fehler');
+            }
+            return;
+        }
+
+        const buyBannerBtn = evt.target.closest('[data-buy-banner]');
+        if (buyBannerBtn) {
+            try {
+                await Api.post('/club/banner/buy', { bannerKey: buyBannerBtn.dataset.buyBanner });
+                showToast('Banner gekauft!');
+                await refresh();
+            } catch (e) {
+                showToast(e.message || 'Nicht genug Kasse');
+            }
+            return;
+        }
+
+        const selectBannerBtn = evt.target.closest('[data-select-banner]');
+        if (selectBannerBtn) {
+            try {
+                const key = selectBannerBtn.dataset.selectBanner;
+                await Api.post('/club/banner/select', { bannerKey: key === '' ? null : key });
+                await refresh();
+            } catch (e) {
+                showToast(e.message || 'Fehler');
+            }
+            return;
+        }
+
         const trainBtn = evt.target.closest('[data-train]');
         if (trainBtn) {
             try {
@@ -1372,8 +1467,12 @@
 
         const applyEventBtn = evt.target.closest('[data-apply-event]');
         if (applyEventBtn) {
+            const potionCheckbox = document.querySelector(`[data-use-potion-for="${applyEventBtn.dataset.applyEvent}"]`);
             try {
-                await Api.post('/events/apply', { eventId: parseInt(applyEventBtn.dataset.applyEvent, 10) });
+                await Api.post('/events/apply', {
+                    eventId: parseInt(applyEventBtn.dataset.applyEvent, 10),
+                    usePreparationBoost: potionCheckbox ? potionCheckbox.checked : false,
+                });
                 showToast('Bewerbung für Veranstaltung geschickt');
                 await refresh();
             } catch (e) {
@@ -1401,6 +1500,16 @@
                 await refresh();
             } catch (e) {
                 showToast(e.message || 'Fehler');
+            }
+            return;
+        }
+
+        if (evt.target.id === 'club-accent-color-input') {
+            try {
+                await Api.post('/club/accent-color', { color: evt.target.value });
+                await refresh();
+            } catch (e) {
+                showToast(e.message || 'Ungültige Farbe');
             }
         }
     });

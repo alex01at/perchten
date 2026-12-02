@@ -146,6 +146,13 @@ $router->post('/api/workshop/queue', function (array $body) use ($pdo, $requireP
     Response::json(GameEngine::queueWorkshopItem($pdo, (int) $player['id'], $equipmentTypeId, $qualityLevel, $quantity));
 });
 
+$router->post('/api/workshop/buy-credits', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $equipmentTypeId = (int) ($body['equipmentTypeId'] ?? 0);
+    $qualityLevel = (int) ($body['qualityLevel'] ?? 0);
+    Response::json(GameEngine::buyClubEquipmentWithCredits($pdo, (int) $player['id'], $equipmentTypeId, $qualityLevel));
+});
+
 $router->post('/api/equipment/assign', function (array $body) use ($pdo, $requirePlayer) {
     $player = $requirePlayer();
     $equipmentId = (int) ($body['equipmentId'] ?? 0);
@@ -162,7 +169,35 @@ $router->post('/api/training/queue', function (array $body) use ($pdo, $requireP
 $router->post('/api/events/apply', function (array $body) use ($pdo, $requirePlayer) {
     $player = $requirePlayer();
     $eventId = (int) ($body['eventId'] ?? 0);
-    Response::json(GameEngine::applyToEvent($pdo, (int) $player['id'], $eventId));
+    $usePreparationBoost = (bool) ($body['usePreparationBoost'] ?? false);
+    Response::json(GameEngine::applyToEvent($pdo, (int) $player['id'], $eventId, $usePreparationBoost));
+});
+
+$router->post('/api/club/consumables/buy', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    Response::json(GameEngine::buyConsumable($pdo, (int) $player['id'], (string) ($body['itemKey'] ?? '')));
+});
+
+$router->post('/api/club/consumables/eilauftrag', function () use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    Response::json(GameEngine::useEilauftrag($pdo, (int) $player['id']));
+});
+
+$router->post('/api/club/banner/buy', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    Response::json(GameEngine::buyClubBanner($pdo, (int) $player['id'], (string) ($body['bannerKey'] ?? '')));
+});
+
+$router->post('/api/club/banner/select', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $bannerKey = isset($body['bannerKey']) ? (string) $body['bannerKey'] : null;
+    Response::json(GameEngine::setClubBanner($pdo, (int) $player['id'], $bannerKey));
+});
+
+$router->post('/api/club/accent-color', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $color = isset($body['color']) ? (string) $body['color'] : null;
+    Response::json(GameEngine::setClubAccentColor($pdo, (int) $player['id'], $color));
 });
 
 $router->post('/api/solo-lauf/apply', function (array $body) use ($pdo, $requirePlayer) {

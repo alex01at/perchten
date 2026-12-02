@@ -408,6 +408,26 @@ $eventResolvedStmt = $pdo->prepare('SELECT resolved FROM events WHERE id = ?');
 $eventResolvedStmt->execute([$eventId]);
 check((int) $eventResolvedStmt->fetchColumn() === 1, 'Veranstaltung ist jetzt als aufgelöst markiert');
 
+// --- Test 8b: Gewichtete Auslosung bevorzugt besser vorbereitete Vereine statistisch ---
+
+echo "Test 8b: Gewichtete Auslosung - statistische Verzerrung + reine Funktion\n";
+
+require_once __DIR__ . '/../src/GameEngine.php';
+
+$iterations = 2000;
+$strongWins = 0;
+for ($i = 0; $i < $iterations; $i++) {
+    $winners = GameEngine::weightedWinnerSelection([101 => 300.0, 102 => 100.0], 1);
+    if ($winners[0] === 101) $strongWins++;
+}
+$strongWinRate = $strongWins / $iterations;
+check($strongWinRate > 0.65, 'Stark vorbereiteter Verein gewinnt deutlich häufiger (beobachtet: ' . round($strongWinRate * 100) . '%, erwartet ~75%)');
+check($strongWinRate < 0.95, 'Schwächerer Verein hat weiterhin eine echte Chance (keine deterministische Auslosung)');
+
+$winnersOfThree = GameEngine::weightedWinnerSelection([1 => 50.0, 2 => 50.0, 3 => 50.0], 2);
+check(count($winnersOfThree) === 2, 'Bei 3 gleich gewichteten Bewerbern und 2 Plätzen werden genau 2 Gewinner gezogen');
+check(count(array_unique($winnersOfThree)) === 2, 'Keine Doppelziehung desselben Vereins (ohne Zurücklegen)');
+
 // --- Test 9: Zirbenholz-spalten-Minispiel ---
 
 echo "Test 9: Zirbenholz-spalten-Minispiel\n";
@@ -1549,6 +1569,143 @@ $berichteCapped = apiCall('GET', '/api/berichte', null, $clubA['token']);
 check(count($berichteCapped['body']['berichte']) <= 50, 'Berichte-Feed liefert höchstens 50 Einträge');
 $pdo->prepare("DELETE FROM event_results WHERE event_id = ? AND club_id = ? AND reward_credits_awarded = 1 AND reward_reputation_awarded = 1")
     ->execute([$eventAId, $clubAId]);
+
+// --- Test 26: Kasse-Sofortkauf in der Werkstatt ---
+
+echo "Test 26: Kasse-Sofortkauf (buyClubEquipmentWithCredits)\n";
+
+$pdo->prepare('UPDATE clubs SET credits = 500 WHERE id = ?')->execute([$clubId]);
+$equipmentBeforeCount = (int) $pdo->query("SELECT COUNT(*) FROM club_equipment WHERE club_id = {$clubId}")->fetchColumn();
+
+$buyCredits = apiCall('POST', '/api/workshop/buy-credits', ['equipmentTypeId' => 1, 'qualityLevel' => 1], $alex['token']);
+check($buyCredits['status'] === 200, 'Sofortkauf mit ausreichend Kasse angenommen');
+
+$costRow = $pdo->query('SELECT cost_credits FROM equipment_levels WHERE equipment_type_id = 1 AND quality_level = 1')->fetch(PDO::FETCH_ASSOC);
+$creditsAfterStmt = $pdo->prepare('SELECT credits FROM clubs WHERE id = ?');
+$creditsAfterStmt->execute([$clubId]);
+check((int) $creditsAfterStmt->fetchColumn() === 500 - (int) $costRow['cost_credits'], 'Kasse exakt um cost_credits reduziert');
+
+$equipmentAfterCount = (int) $pdo->query("SELECT COUNT(*) FROM club_equipment WHERE club_id = {$clubId}")->fetchColumn();
+check($equipmentAfterCount === $equipmentBeforeCount + 1, 'Neue club_equipment-Zeile sofort vorhanden (keine Warteschlange)');
+
+$pdo->prepare('UPDATE clubs SET credits = 0 WHERE id = ?')->execute([$clubId]);
+$buyCreditsNoFunds = apiCall('POST', '/api/workshop/buy-credits', ['equipmentTypeId' => 1, 'qualityLevel' => 1], $alex['token']);
+check($buyCreditsNoFunds['status'] === 422, 'Sofortkauf ohne ausreichend Kasse abgelehnt (422)');
+$equipmentAfterRejectCount = (int) $pdo->query("SELECT COUNT(*) FROM club_equipment WHERE club_id = {$clubId}")->fetchColumn();
+check($equipmentAfterRejectCount === $equipmentAfterCount, 'Kein neues Ausrüstungsstück bei abgelehntem Kauf');
+
+// --- Test 27: Verbrauchsgegenstände (Eilauftrag, Vorbereitungs-Trank) ---
+
+echo "Test 27: Verbrauchsgegenstände\n";
+
+$pdo->prepare('UPDATE clubs SET credits = 500, holz = 500, fell = 500, metall = 500, pigment = 500 WHERE id = ?')->execute([$clubId]);
+
+// Eilauftrag: echten Werkstatt-Auftrag einreihen, dann sofort abschließen lassen.
+$queueResp = apiCall('POST', '/api/workshop/queue', ['equipmentTypeId' => 2, 'qualityLevel' => 1, 'quantity' => 1], $alex['token']);
+check($queueResp['status'] === 200, 'Werkstattauftrag eingereiht');
+$queueCountBefore = (int) $pdo->query("SELECT COUNT(*) FROM workshop_queue WHERE club_id = {$clubId}")->fetchColumn();
+check($queueCountBefore >= 1, 'Werkstattauftrag existiert in der Warteschlange');
+
+$buyEilauftrag = apiCall('POST', '/api/club/consumables/buy', ['itemKey' => 'eilauftrag'], $alex['token']);
+check($buyEilauftrag['status'] === 200, 'Eilauftrag gekauft');
+
+$fellBeforeCount = (int) $pdo->query("SELECT COUNT(*) FROM club_equipment WHERE club_id = {$clubId} AND equipment_type_id = 2")->fetchColumn();
+
+$useEilauftrag = apiCall('POST', '/api/club/consumables/eilauftrag', [], $alex['token']);
+check($useEilauftrag['status'] === 200, 'Eilauftrag eingesetzt');
+
+$queueCountAfter = (int) $pdo->query("SELECT COUNT(*) FROM workshop_queue WHERE club_id = {$clubId}")->fetchColumn();
+check($queueCountAfter === $queueCountBefore - 1, 'Werkstattauftrag sofort aus der Warteschlange entfernt');
+$fellEquipmentAfterCount = (int) $pdo->query("SELECT COUNT(*) FROM club_equipment WHERE club_id = {$clubId} AND equipment_type_id = 2")->fetchColumn();
+check($fellEquipmentAfterCount === $fellBeforeCount + 1, 'Fell-Ausrüstung aus dem Eilauftrag sofort in club_equipment vorhanden');
+
+$eilauftragQtyStmt = $pdo->prepare("SELECT quantity FROM club_inventory WHERE club_id = ? AND item_key = 'eilauftrag'");
+$eilauftragQtyStmt->execute([$clubId]);
+check((int) $eilauftragQtyStmt->fetchColumn() === 0, 'Eilauftrag-Bestand nach Einsatz auf 0');
+
+// Vorbereitungs-Trank: kaufen, mit Flag bewerben, Bestand + preparation_bonus prüfen.
+$potionEventInsert = $pdo->prepare(
+    "INSERT INTO events (name, tier, slot_at, application_deadline, min_members, min_equipment_quality, max_winners, reward_credits, reward_reputation)
+     VALUES ('Trank-Testevent', 1, UTC_TIMESTAMP() + INTERVAL 1 DAY, UTC_TIMESTAMP() + INTERVAL 1 DAY, 1, 0, 1, 10, 5)"
+);
+$potionEventInsert->execute();
+$potionEventId = (int) $pdo->lastInsertId();
+
+$buyPotion = apiCall('POST', '/api/club/consumables/buy', ['itemKey' => 'vorbereitungstrank'], $alex['token']);
+check($buyPotion['status'] === 200, 'Vorbereitungs-Trank gekauft');
+
+$applyWithPotion = apiCall('POST', '/api/events/apply', ['eventId' => $potionEventId, 'usePreparationBoost' => true], $alex['token']);
+check($applyWithPotion['status'] === 200, 'Bewerbung mit Vorbereitungs-Trank angenommen');
+
+$potionQtyStmt = $pdo->prepare("SELECT quantity FROM club_inventory WHERE club_id = ? AND item_key = 'vorbereitungstrank'");
+$potionQtyStmt->execute([$clubId]);
+check((int) $potionQtyStmt->fetchColumn() === 0, 'Vorbereitungs-Trank-Bestand nach Bewerbung auf 0');
+
+$potionBonusConfig = (int) $pdo->query("SELECT value FROM game_config WHERE config_key = 'EVENT_PREP_POTION_BONUS'")->fetchColumn();
+$appBonusStmt = $pdo->prepare('SELECT preparation_bonus FROM event_applications WHERE event_id = ? AND club_id = ?');
+$appBonusStmt->execute([$potionEventId, $clubId]);
+check((int) $appBonusStmt->fetchColumn() === $potionBonusConfig, 'event_applications.preparation_bonus entspricht dem konfigurierten Trank-Bonus');
+
+// Erneute Bewerbung MIT Trank-Flag, aber ohne Bestand (schon verbraucht) -> die Bestandsprüfung
+// greift VOR dem eigentlichen INSERT, daher 422 statt 409 - kein negativer Verbrauch.
+$applyAgainWithPotion = apiCall('POST', '/api/events/apply', ['eventId' => $potionEventId, 'usePreparationBoost' => true], $alex['token']);
+check($applyAgainWithPotion['status'] === 422, 'Erneute Bewerbung mit Trank-Flag ohne Bestand abgelehnt (422, Bestandsprüfung vor Doppelbewerbungs-Prüfung)');
+$potionQtyStmt->execute([$clubId]);
+check((int) $potionQtyStmt->fetchColumn() === 0, 'Trank-Bestand bleibt bei 0, kein negativer Verbrauch');
+
+// Doppelbewerbung OHNE Trank-Flag erreicht den eigentlichen INSERT und wird dort korrekt als
+// Doppelbewerbung abgelehnt (409) - unabhängig vom Trank-Mechanismus.
+$applyAgainNoPotion = apiCall('POST', '/api/events/apply', ['eventId' => $potionEventId], $alex['token']);
+check($applyAgainNoPotion['status'] === 409, 'Doppelbewerbung ohne Trank-Flag weiterhin als Doppelbewerbung abgelehnt (409)');
+
+$pdo->prepare('DELETE FROM events WHERE id = ?')->execute([$potionEventId]);
+
+// --- Test 28: Vereins-Kosmetik (Banner + Vereinsfarbe) ---
+
+echo "Test 28: Vereins-Kosmetik\n";
+
+$pdo->prepare('UPDATE clubs SET credits = 500 WHERE id = ?')->execute([$clubId]);
+
+$buyBanner = apiCall('POST', '/api/club/banner/buy', ['bannerKey' => 'gipfelkreuz'], $alex['token']);
+check($buyBanner['status'] === 200, 'Banner gekauft');
+$ownedBannerStmt = $pdo->prepare("SELECT 1 FROM club_owned_banners WHERE club_id = ? AND banner_key = 'gipfelkreuz'");
+$ownedBannerStmt->execute([$clubId]);
+check($ownedBannerStmt->fetch() !== false, 'club_owned_banners-Zeile angelegt');
+
+$bannerCreditsStmt = $pdo->prepare('SELECT credits FROM clubs WHERE id = ?');
+$bannerCreditsStmt->execute([$clubId]);
+$bannerCostRow = $pdo->query("SELECT cost_credits FROM club_banners WHERE banner_key = 'gipfelkreuz'")->fetch(PDO::FETCH_ASSOC);
+check((int) $bannerCreditsStmt->fetchColumn() === 500 - (int) $bannerCostRow['cost_credits'], 'Kasse exakt um Banner-Preis reduziert');
+
+$buyBannerAgain = apiCall('POST', '/api/club/banner/buy', ['bannerKey' => 'gipfelkreuz'], $alex['token']);
+check($buyBannerAgain['status'] === 409, 'Gleiches Banner zweimal kaufen abgelehnt (409)');
+
+$selectBanner = apiCall('POST', '/api/club/banner/select', ['bannerKey' => 'gipfelkreuz'], $alex['token']);
+check($selectBanner['status'] === 200, 'Gekauftes Banner ausgewählt');
+$bannerKeyStmt = $pdo->prepare('SELECT banner_key FROM clubs WHERE id = ?');
+$bannerKeyStmt->execute([$clubId]);
+check($bannerKeyStmt->fetchColumn() === 'gipfelkreuz', 'clubs.banner_key gesetzt');
+
+$selectUnownedBanner = apiCall('POST', '/api/club/banner/select', ['bannerKey' => 'flammenkranz'], $alex['token']);
+check($selectUnownedBanner['status'] === 403, 'Nicht gekauftes Banner auswählen abgelehnt (403)');
+$bannerKeyStmt->execute([$clubId]);
+check($bannerKeyStmt->fetchColumn() === 'gipfelkreuz', 'clubs.banner_key unverändert nach abgelehntem Auswahlversuch');
+
+$setColorOk = apiCall('POST', '/api/club/accent-color', ['color' => '#3a7bd5'], $alex['token']);
+check($setColorOk['status'] === 200, 'Gültiger Hex-Farbwert angenommen');
+$colorStmt = $pdo->prepare('SELECT accent_color FROM clubs WHERE id = ?');
+$colorStmt->execute([$clubId]);
+check($colorStmt->fetchColumn() === '#3a7bd5', 'clubs.accent_color gespeichert');
+
+$setColorBad = apiCall('POST', '/api/club/accent-color', ['color' => 'red'], $alex['token']);
+check($setColorBad['status'] === 422, 'Ungültiger Farbwert abgelehnt (422)');
+$colorStmt->execute([$clubId]);
+check($colorStmt->fetchColumn() === '#3a7bd5', 'clubs.accent_color unverändert nach abgelehntem Versuch');
+
+$setColorNull = apiCall('POST', '/api/club/accent-color', ['color' => null], $alex['token']);
+check($setColorNull['status'] === 200, 'Farbe auf null setzen angenommen');
+$colorStmt->execute([$clubId]);
+check($colorStmt->fetchColumn() === null, 'clubs.accent_color gelöscht');
 
 // --- Aufräumen -------------------------------------------------------------------------------
 

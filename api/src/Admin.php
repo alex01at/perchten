@@ -182,6 +182,7 @@ final class Admin
             'costPigment' => (int) $e['cost_pigment'],
             'craftSeconds' => (int) $e['craft_seconds'],
             'performanceValue' => (int) $e['performance_value'],
+            'costCredits' => (int) $e['cost_credits'],
         ], $stmt->fetchAll())];
     }
 
@@ -194,6 +195,7 @@ final class Admin
             'costPigment' => 'cost_pigment',
             'craftSeconds' => 'craft_seconds',
             'performanceValue' => 'performance_value',
+            'costCredits' => 'cost_credits',
         ];
 
         $sets = [];

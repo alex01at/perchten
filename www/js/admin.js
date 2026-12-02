@@ -259,7 +259,7 @@
 
         let html = '<div class="admin-table-wrap"><table class="admin-table"><thead><tr>' +
             '<th>Name</th><th>Art</th><th>Qualität</th><th>Holz</th><th>Fell</th><th>Metall</th>' +
-            '<th>Pigment</th><th>Craft-Sek.</th><th>Leistungswert</th><th></th>' +
+            '<th>Pigment</th><th>Craft-Sek.</th><th>Leistungswert</th><th>Kasse (Sofortkauf)</th><th></th>' +
             '</tr></thead><tbody>';
 
         data.equipmentCatalog.forEach(e => {
@@ -274,6 +274,7 @@
                     <td data-label="Pigment"><input type="number" min="0" data-field="costPigment" value="${e.costPigment}"></td>
                     <td data-label="Craft-Sek."><input type="number" min="0" data-field="craftSeconds" value="${e.craftSeconds}"></td>
                     <td data-label="Leistungswert"><input type="number" min="0" data-field="performanceValue" value="${e.performanceValue}"></td>
+                    <td data-label="Kasse (Sofortkauf)"><input type="number" min="0" data-field="costCredits" value="${e.costCredits}"></td>
                     <td data-label=""><button class="btn primary admin-save-btn" data-save-level="${e.levelId}">Speichern</button></td>
                 </tr>
             `;
