@@ -356,6 +356,26 @@ input {
 .lexikon-entry.locked .lexikon-title { color: var(--text-dim); }
 .lexikon-teaser { font-size: 12px; color: var(--text-dim); }
 
+.lexikon-link-btn {
+    font-size: 12px;
+    padding: 6px 10px;
+    white-space: nowrap;
+    margin-left: auto;
+}
+.chop-modal.lexikon-modal {
+    text-align: left;
+    max-width: 420px;
+    max-height: 80vh;
+    overflow-y: auto;
+}
+.lexikon-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+}
+.lexikon-modal-header h2 { margin: 0; }
+
 .row-main { display: flex; flex-direction: column; gap: 2px; }
 .row-title { font-weight: 600; font-size: 14px; }
 .row-sub { font-size: 12px; color: var(--text-dim); }

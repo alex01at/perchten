@@ -2294,7 +2294,11 @@ final class GameEngine
 
     private static function clubView(PDO $pdo, array $club, string $rankName): array
     {
-        $membersStmt = $pdo->prepare('SELECT * FROM club_members WHERE club_id = ? ORDER BY joined_at ASC');
+        $membersStmt = $pdo->prepare(
+            'SELECT cm.*, p.username FROM club_members cm
+             JOIN players p ON p.id = cm.player_id
+             WHERE cm.club_id = ? ORDER BY cm.joined_at ASC'
+        );
         $membersStmt->execute([$club['id']]);
 
         $equipmentStmt = $pdo->prepare('SELECT * FROM club_equipment WHERE club_id = ? ORDER BY created_at ASC');
@@ -2325,6 +2329,7 @@ final class GameEngine
             'pigment' => (int) $club['pigment'],
             'members' => array_map(fn ($m) => [
                 'id' => (int) $m['id'],
+                'username' => $m['username'],
                 'role' => $m['role'],
                 'level' => (int) $m['level'],
                 'status' => $m['status'],

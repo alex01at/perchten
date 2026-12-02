@@ -520,9 +520,9 @@
     }
 
     function lexikonSectionMarkup(lexikon) {
-        if (!lexikon || lexikon.length === 0) return '';
+        if (!lexikon || lexikon.length === 0) return '<p class="hint">Noch keine Einträge.</p>';
 
-        const rows = lexikon.map(e => e.unlocked ? `
+        return lexikon.map(e => e.unlocked ? `
             <div class="lexikon-entry">
                 <div class="lexikon-title">${escapeHtml(e.title)}</div>
                 <div class="lexikon-body">${escapeHtml(e.body)}</div>
@@ -533,13 +533,10 @@
                 <div class="lexikon-teaser">🔒 ab ${escapeHtml(e.rankName)} (${e.minReputation} Ansehen)</div>
             </div>
         `).join('');
+    }
 
-        return `
-            <div class="panel lexikon-panel">
-                <h2>Vereins-Lexikon</h2>
-                ${rows}
-            </div>
-        `;
+    function renderLexikonOverlay() {
+        el('lexikon-overlay-content').innerHTML = lexikonSectionMarkup(state.lexikon);
     }
 
     function statusTag(status) {
@@ -572,6 +569,7 @@
         if (!state) return;
 
         renderAnnouncementBanner();
+        renderLexikonOverlay();
 
         if (state.role === null) {
             el('login-screen').classList.add('hidden');
@@ -643,7 +641,6 @@
             renderSoloLaufPanel(soloLauf);
         }
         el('onboarding-quests').innerHTML = questsSectionMarkup(state.quests);
-        el('onboarding-lexikon').innerHTML = lexikonSectionMarkup(state.lexikon);
         renderShop();
 
         const list = el('club-list');
@@ -852,7 +849,6 @@
 
         html += questsSectionMarkup(state.quests);
         html += seasonSectionMarkup(state.season, club.id);
-        html += lexikonSectionMarkup(state.lexikon);
 
         if (state.role === 'obmann' && state.applications && state.applications.length > 0) {
             html += '<div class="panel"><h2>Offene Bewerbungen</h2>';
@@ -884,8 +880,8 @@
             html += `
                 <div class="member-row">
                     <div class="row-main">
-                        <span class="row-title">${roleName(m.role)}</span>
-                        <span class="row-sub">Level ${m.level}</span>
+                        <span class="row-title">${escapeHtml(m.username)}</span>
+                        <span class="row-sub">${roleName(m.role)} · Level ${m.level}</span>
                     </div>
                     ${statusTag(m.status)}
                 </div>
@@ -981,12 +977,12 @@
         club.equipment.forEach(eq => {
             const typeInfo = byType[eq.equipmentTypeId];
             const assignedMember = club.members.find(m => m.id === eq.assignedMemberId);
-            let assignControl = assignedMember ? `an ${roleName(assignedMember.role)} vergeben` : 'nicht vergeben';
+            let assignControl = assignedMember ? `an ${escapeHtml(assignedMember.username)} vergeben` : 'nicht vergeben';
             if (state.role === 'obmann') {
                 let options = '<option value="">nicht vergeben</option>';
                 club.members.forEach(m => {
                     const sel = m.id === eq.assignedMemberId ? 'selected' : '';
-                    options += `<option value="${m.id}" ${sel}>${roleName(m.role)} (Lv. ${m.level})</option>`;
+                    options += `<option value="${m.id}" ${sel}>${escapeHtml(m.username)} (${roleName(m.role)}, Lv. ${m.level})</option>`;
                 });
                 assignControl = `<select data-assign-equipment="${eq.id}">${options}</select>`;
             }
@@ -1010,8 +1006,8 @@
                 html += `
                     <div class="member-row">
                         <div class="row-main">
-                            <span class="row-title">${roleName(m.role)} - Level ${m.level}</span>
-                            <span class="row-sub">Training auf Lv. ${m.level + 1}: ${cost} Kasse</span>
+                            <span class="row-title">${escapeHtml(m.username)}</span>
+                            <span class="row-sub">${roleName(m.role)} · Level ${m.level} · Training auf Lv. ${m.level + 1}: ${cost} Kasse</span>
                         </div>
                         <button class="btn" data-train="${m.id}" ${busy ? 'disabled' : ''}>Training starten</button>
                     </div>
@@ -1291,6 +1287,16 @@
         const latest = (state.announcements || [])[0];
         if (latest) dismissAnnouncement(latest.id);
         el('announcement-banner').classList.add('hidden');
+    });
+
+    // --- Lexikon - von überall per Header-Link erreichbar (siehe lexikon-overlay in index.html) -
+    document.addEventListener('click', (evt) => {
+        if (evt.target.closest('#main-lexikon-open-btn') || evt.target.closest('#onboarding-lexikon-open-btn')) {
+            renderLexikonOverlay();
+            el('lexikon-overlay').classList.remove('hidden');
+        } else if (evt.target.closest('#lexikon-close-btn') || evt.target === el('lexikon-overlay')) {
+            el('lexikon-overlay').classList.add('hidden');
+        }
     });
 
     // --- Versions-Badge ---------------------------------------------------------
