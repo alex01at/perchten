@@ -66,9 +66,10 @@ function check(bool $condition, string $message): void
     }
 }
 
-// Gibt einem Spieler direkt per DB eine einfache Maske+Fell - für Tests, die NICHT die
-// Sammel-/Bastel-Schleife selbst prüfen, sondern nur schnell einen spielbereiten Spieler
-// brauchen (die Schleife selbst hat ihren eigenen Test, siehe Test 2).
+// Gibt einem Spieler direkt per DB eine einfache Maske+Fell UND den bestandenen Solo-Lauf - für
+// Tests, die NICHT die Sammel-/Bastel-Schleife oder den Solo-Lauf selbst prüfen, sondern nur
+// schnell einen vereinsreifen Spieler brauchen (beide haben ihren eigenen Test, siehe Test 2
+// bzw. Test 2c/2d).
 function giveStarterGear(PDO $pdo, string $deviceId): void
 {
     $playerIdStmt = $pdo->prepare('SELECT id FROM players WHERE device_id = ?');
@@ -76,6 +77,7 @@ function giveStarterGear(PDO $pdo, string $deviceId): void
     $playerId = (int) $playerIdStmt->fetchColumn();
     $pdo->prepare('INSERT INTO player_equipment (player_id, equipment_type_id, quality_level) VALUES (?, 1, 1), (?, 2, 1)')
         ->execute([$playerId, $playerId]);
+    $pdo->prepare('UPDATE players SET completed_solo_lauf = 1 WHERE id = ?')->execute([$playerId]);
 }
 
 // --- Test 1: Registrierung + doppelte device_id abgelehnt ---
@@ -116,6 +118,100 @@ check($craftFell['status'] === 200, 'Eigenes Fellgewand gebastelt');
 
 $stateAfterCraft = apiCall('GET', '/api/state', null, $alex['token']);
 check($stateAfterCraft['body']['personal']['hasMaskeAndFell'] === true, 'state() zeigt hasMaskeAndFell=true');
+
+$blockedFoundNoSolo = apiCall('POST', '/api/club/found', ['name' => 'Immer noch zu früh'], $alex['token']);
+check($blockedFoundNoSolo['status'] === 403, 'Vereinsgründung mit Maske+Fell aber ohne bestandenen Solo-Lauf weiterhin abgelehnt (403)');
+
+// --- Test 2c: Solo-Lauf - deterministisches Bestehen + Nachprüfung bei Auflösung ---
+
+echo "Test 2c: Solo-Lauf - Anmeldung, Bestehen, erneute Prüfung bei Auflösung\n";
+
+$pdo->prepare(
+    "INSERT INTO solo_events (name, slot_at, application_deadline, min_equipment_quality, reward_holz)
+     VALUES ('Testlauf', UTC_TIMESTAMP() + INTERVAL 1 DAY, UTC_TIMESTAMP() + INTERVAL 1 HOUR, 1, 7)"
+)->execute();
+$soloEventId = (int) $pdo->lastInsertId();
+
+$applySolo = apiCall('POST', '/api/solo-lauf/apply', ['soloEventId' => $soloEventId], $alex['token']);
+check($applySolo['status'] === 200, 'Solo-Lauf-Anmeldung angenommen');
+
+$dupSolo = apiCall('POST', '/api/solo-lauf/apply', ['soloEventId' => $soloEventId], $alex['token']);
+check($dupSolo['status'] === 409, 'Doppelte Anmeldung zum selben Solo-Lauf abgelehnt (409)');
+
+function holzOf(PDO $pdo, string $deviceId): int
+{
+    $stmt = $pdo->prepare('SELECT holz FROM players WHERE device_id = ?');
+    $stmt->execute([$deviceId]);
+
+    return (int) $stmt->fetchColumn();
+}
+
+$holzBeforeSolo = holzOf($pdo, $alex['deviceId']);
+
+$pdo->prepare('UPDATE solo_events SET slot_at = UTC_TIMESTAMP() - INTERVAL 1 MINUTE WHERE id = ?')->execute([$soloEventId]);
+apiCall('GET', '/api/state', null, $alex['token']);
+
+$soloResultStmt = $pdo->prepare(
+    'SELECT status, reward_holz_awarded FROM solo_event_applications WHERE solo_event_id = ? AND player_id = (SELECT id FROM players WHERE device_id = ?)'
+);
+$soloResultStmt->execute([$soloEventId, $alex['deviceId']]);
+$soloResult = $soloResultStmt->fetch(PDO::FETCH_ASSOC);
+check($soloResult['status'] === 'completed', 'Solo-Lauf bestanden (deterministisch, kein Zufall)');
+check((int) $soloResult['reward_holz_awarded'] === 7, 'Holz-Belohnung korrekt vermerkt');
+
+$holzAfterSolo = holzOf($pdo, $alex['deviceId']);
+check($holzAfterSolo === $holzBeforeSolo + 7, 'Holz-Belohnung tatsächlich gutgeschrieben');
+
+$stateAfterSolo = apiCall('GET', '/api/state', null, $alex['token']);
+check($stateAfterSolo['body']['personal']['completedSoloLauf'] === true, 'state() zeigt completedSoloLauf=true');
+
+$retrySolo = apiCall('POST', '/api/solo-lauf/apply', ['soloEventId' => $soloEventId], $alex['token']);
+check($retrySolo['status'] === 409, 'Erneute Solo-Lauf-Anmeldung nach bestandenem Solo-Lauf abgelehnt (409)');
+
+// --- Test 2d: Solo-Lauf - Nachprüfung schlägt fehl, wenn Ausrüstung zwischenzeitlich fehlt ---
+
+echo "Test 2d: Solo-Lauf - Ausrüstung bei Anmeldung vorhanden, bei Auflösung entfernt -> gescheitert\n";
+
+$soloFailPlayer = registerPlayer($createdDeviceIds, 'solofail');
+$pdo->prepare('UPDATE players SET last_gather_at = UTC_TIMESTAMP() - INTERVAL 1 HOUR, holz = 100, fell = 100, metall = 100, pigment = 100 WHERE device_id = ?')
+    ->execute([$soloFailPlayer['deviceId']]);
+apiCall('POST', '/api/personal/craft', ['equipmentTypeId' => 1], $soloFailPlayer['token']);
+apiCall('POST', '/api/personal/craft', ['equipmentTypeId' => 2], $soloFailPlayer['token']);
+
+$pdo->prepare(
+    "INSERT INTO solo_events (name, slot_at, application_deadline, min_equipment_quality)
+     VALUES ('Testlauf 2', UTC_TIMESTAMP() + INTERVAL 1 DAY, UTC_TIMESTAMP() + INTERVAL 1 HOUR, 1)"
+)->execute();
+$soloEventId2 = (int) $pdo->lastInsertId();
+$applySolo2 = apiCall('POST', '/api/solo-lauf/apply', ['soloEventId' => $soloEventId2], $soloFailPlayer['token']);
+check($applySolo2['status'] === 200, 'Zweiter Spieler für Solo-Lauf angemeldet');
+
+// Ausrüstung "verliert" sich zwischen Anmeldung und Termin (z.B. Admin-Eingriff) - die
+// Nachprüfung bei der Auflösung muss das abfangen statt den Zustand bei der Anmeldung zu glauben.
+$pdo->prepare('DELETE FROM player_equipment WHERE player_id = (SELECT id FROM players WHERE device_id = ?)')
+    ->execute([$soloFailPlayer['deviceId']]);
+
+$pdo->prepare('UPDATE solo_events SET slot_at = UTC_TIMESTAMP() - INTERVAL 1 MINUTE WHERE id = ?')->execute([$soloEventId2]);
+apiCall('GET', '/api/state', null, $soloFailPlayer['token']);
+
+$soloResult2Stmt = $pdo->prepare(
+    'SELECT status FROM solo_event_applications WHERE solo_event_id = ? AND player_id = (SELECT id FROM players WHERE device_id = ?)'
+);
+$soloResult2Stmt->execute([$soloEventId2, $soloFailPlayer['deviceId']]);
+check($soloResult2Stmt->fetchColumn() === 'failed', 'Ohne Ausrüstung bei Auflösung: Solo-Lauf gescheitert (Nachprüfung griff)');
+
+$soloFailCompletedStmt = $pdo->prepare('SELECT completed_solo_lauf FROM players WHERE device_id = ?');
+$soloFailCompletedStmt->execute([$soloFailPlayer['deviceId']]);
+check((int) $soloFailCompletedStmt->fetchColumn() === 0, 'completed_solo_lauf bleibt 0 nach gescheitertem Lauf');
+
+// Nach einem gescheiterten Lauf darf bei einem frischen, offenen Lauf erneut angetreten werden.
+$pdo->prepare(
+    "INSERT INTO solo_events (name, slot_at, application_deadline, min_equipment_quality)
+     VALUES ('Testlauf 3', UTC_TIMESTAMP() + INTERVAL 1 DAY, UTC_TIMESTAMP() + INTERVAL 1 HOUR, 0)"
+)->execute();
+$soloEventId3 = (int) $pdo->lastInsertId();
+$retryAfterFail = apiCall('POST', '/api/solo-lauf/apply', ['soloEventId' => $soloEventId3], $soloFailPlayer['token']);
+check($retryAfterFail['status'] === 200, 'Nach gescheitertem Lauf erneute Anmeldung bei frischem Lauf möglich');
 
 // --- Test 2b: Vereinsgründung ---
 
@@ -1288,6 +1384,95 @@ $noClubPlayer = registerPlayer($createdDeviceIds, 'nolexikon');
 $noClubState = apiCall('GET', '/api/state', null, $noClubPlayer['token']);
 checkLexikonState($noClubState['body']['lexikon'], 0, $expectedLexikonTiers, 'Ohne Verein');
 
+// --- Test 23: Auto-Generierung von Veranstaltungen und Solo-Läufen ---
+
+echo "Test 23: ensureOpenEvents()/ensureOpenSoloLaeufe() - füllt bis Zielwert auf, verdoppelt nicht\n";
+
+function openAutoGeneratedCount(PDO $pdo, string $table): int
+{
+    $stmt = $pdo->query("SELECT COUNT(*) FROM {$table} WHERE resolved = 0 AND application_deadline > UTC_TIMESTAMP() AND auto_generated = 1");
+
+    return (int) $stmt->fetchColumn();
+}
+
+function configValue(PDO $pdo, string $key): string
+{
+    $stmt = $pdo->prepare('SELECT value FROM game_config WHERE config_key = ?');
+    $stmt->execute([$key]);
+
+    return (string) $stmt->fetchColumn();
+}
+
+$eventTargetBefore = configValue($pdo, 'EVENT_TARGET_OPEN_COUNT');
+$soloTargetBefore = configValue($pdo, 'SOLO_LAUF_TARGET_OPEN_COUNT');
+// Baseline-IDs, damit beim Aufräumen NUR die in diesem Testlauf automatisch erzeugten Zeilen
+// gelöscht werden, nicht bereits vorher auf dem geteilten Dev-Server vorhandene.
+$autoGenEventIdBaseline = (int) $pdo->query('SELECT COALESCE(MAX(id), 0) FROM events')->fetchColumn();
+$autoGenSoloIdBaseline = (int) $pdo->query('SELECT COALESCE(MAX(id), 0) FROM solo_events')->fetchColumn();
+
+$autoEventsBaseline = openAutoGeneratedCount($pdo, 'events');
+$autoSoloBaseline = openAutoGeneratedCount($pdo, 'solo_events');
+$openEventsTotal = (int) $pdo->query('SELECT COUNT(*) FROM events WHERE resolved = 0 AND application_deadline > UTC_TIMESTAMP()')->fetchColumn();
+$openSoloTotal = (int) $pdo->query('SELECT COUNT(*) FROM solo_events WHERE resolved = 0 AND application_deadline > UTC_TIMESTAMP()')->fetchColumn();
+
+$pdo->prepare("UPDATE game_config SET value = ? WHERE config_key = 'EVENT_TARGET_OPEN_COUNT'")->execute([$openEventsTotal + 2]);
+$pdo->prepare("UPDATE game_config SET value = ? WHERE config_key = 'SOLO_LAUF_TARGET_OPEN_COUNT'")->execute([$openSoloTotal + 2]);
+
+apiCall('GET', '/api/state', null, $alex['token']);
+$autoEventsAfterFirst = openAutoGeneratedCount($pdo, 'events');
+$autoSoloAfterFirst = openAutoGeneratedCount($pdo, 'solo_events');
+check($autoEventsAfterFirst >= $autoEventsBaseline + 2, 'ensureOpenEvents() hat mindestens 2 neue Veranstaltungen angelegt, um den Zielwert zu erreichen');
+check($autoSoloAfterFirst >= $autoSoloBaseline + 2, 'ensureOpenSoloLaeufe() hat mindestens 2 neue Solo-Läufe angelegt, um den Zielwert zu erreichen');
+
+apiCall('GET', '/api/state', null, $alex['token']);
+$autoEventsAfterSecond = openAutoGeneratedCount($pdo, 'events');
+$autoSoloAfterSecond = openAutoGeneratedCount($pdo, 'solo_events');
+check($autoEventsAfterSecond === $autoEventsAfterFirst, 'Zweiter Aufruf erzeugt KEINE weiteren Veranstaltungen (Zielwert bereits erreicht)');
+check($autoSoloAfterSecond === $autoSoloAfterFirst, 'Zweiter Aufruf erzeugt KEINE weiteren Solo-Läufe (Zielwert bereits erreicht)');
+
+$pdo->prepare("UPDATE game_config SET value = ? WHERE config_key = 'EVENT_TARGET_OPEN_COUNT'")->execute([$eventTargetBefore]);
+$pdo->prepare("UPDATE game_config SET value = ? WHERE config_key = 'SOLO_LAUF_TARGET_OPEN_COUNT'")->execute([$soloTargetBefore]);
+
+// --- Test 24: Admin - Solo-Läufe CRUD + autoGenerated-Kennzeichnung ---
+
+echo "Test 24: Admin - Solo-Läufe CRUD\n";
+
+$adminLoginSolo = apiCall('POST', '/api/admin/login', ['password' => $ADMIN_PASSWORD]);
+$adminTokenSolo = $adminLoginSolo['body']['token'];
+
+$adminSoloList = apiCall('GET', '/api/admin/solo-laeufe', null, $adminTokenSolo);
+check($adminSoloList['status'] === 200, 'GET /api/admin/solo-laeufe liefert 200');
+$ourSoloRow = null;
+foreach ($adminSoloList['body']['soloLaeufe'] as $row) {
+    if ((int) $row['id'] === $soloEventId) {
+        $ourSoloRow = $row;
+    }
+}
+check($ourSoloRow !== null && $ourSoloRow['applicationCount'] === 1, 'Admin-Liste zeigt korrekte applicationCount für den Testlauf aus Test 2c');
+
+$rejectedHighQuality = apiCall('POST', '/api/admin/solo-laeufe/create', [
+    'name' => 'Zu schwer', 'slotAt' => gmdate('Y-m-d\TH:i:s', time() + 7200),
+    'applicationDeadline' => gmdate('Y-m-d\TH:i:s', time() + 3600), 'minEquipmentQuality' => 2,
+], $adminTokenSolo);
+check($rejectedHighQuality['status'] === 200, 'Admin-Erstellung mit minEquipmentQuality=2 wird NICHT abgelehnt, sondern auf 1 gedeckelt');
+$createdHighQualityId = null;
+$checkCreatedStmt = $pdo->query("SELECT id, min_equipment_quality FROM solo_events WHERE name = 'Zu schwer' ORDER BY id DESC LIMIT 1");
+$createdRow = $checkCreatedStmt->fetch(PDO::FETCH_ASSOC);
+check((int) $createdRow['min_equipment_quality'] === 1, 'minEquipmentQuality wurde serverseitig auf 1 gedeckelt');
+$createdHighQualityId = (int) $createdRow['id'];
+
+$deleteSoloResp = apiCall('POST', '/api/admin/solo-laeufe/delete', ['id' => $createdHighQualityId], $adminTokenSolo);
+check($deleteSoloResp['status'] === 200, 'Admin kann Solo-Lauf löschen');
+
+$adminEventsList = apiCall('GET', '/api/admin/events', null, $adminTokenSolo);
+$hasAutoGeneratedEvent = false;
+foreach ($adminEventsList['body']['events'] as $row) {
+    if ($row['autoGenerated'] === true) {
+        $hasAutoGeneratedEvent = true;
+    }
+}
+check($hasAutoGeneratedEvent, 'GET /api/admin/events zeigt mindestens eine autoGenerated=true Veranstaltung');
+
 // --- Aufräumen -------------------------------------------------------------------------------
 
 if ($createdDeviceIds !== []) {
@@ -1308,6 +1493,14 @@ if ($createdDeviceIds !== []) {
 $pdo->prepare('DELETE FROM events WHERE id = ?')->execute([$eventId]);
 $pdo->prepare('DELETE FROM seasons WHERE id = ?')->execute([$seasonId]);
 $pdo->prepare('DELETE FROM events WHERE id IN (?, ?, ?)')->execute([$eventAId, $eventBId, $finaleId]);
+// solo_events hat keine FK zu players - die in Test 2c/2d manuell per SQL eingefügten Zeilen
+// räumen sich beim Löschen der Testspieler NICHT automatisch mit auf (solo_event_applications
+// dagegen schon, via ON DELETE CASCADE zu players).
+$pdo->prepare('DELETE FROM solo_events WHERE id IN (?, ?, ?)')->execute([$soloEventId, $soloEventId2, $soloEventId3]);
+// Während Test 23 automatisch erzeugte Veranstaltungen/Solo-Läufe - nur die in DIESEM Testlauf
+// neu entstandenen (id > Baseline), nicht bereits vorher auf dem geteilten Dev-Server vorhandene.
+$pdo->prepare('DELETE FROM events WHERE auto_generated = 1 AND id > ?')->execute([$autoGenEventIdBaseline]);
+$pdo->prepare('DELETE FROM solo_events WHERE auto_generated = 1 AND id > ?')->execute([$autoGenSoloIdBaseline]);
 // Admin-Tokens aus Test 13 räumen sich nicht von selbst auf (kein FK zu Testspielern) - alle
 // aus diesem Lauf erzeugten Tokens einfach komplett leeren, unkritisch in der Dev-DB.
 $pdo->exec('DELETE FROM admin_tokens');

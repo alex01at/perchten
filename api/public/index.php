@@ -165,6 +165,12 @@ $router->post('/api/events/apply', function (array $body) use ($pdo, $requirePla
     Response::json(GameEngine::applyToEvent($pdo, (int) $player['id'], $eventId));
 });
 
+$router->post('/api/solo-lauf/apply', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $soloEventId = (int) ($body['soloEventId'] ?? 0);
+    Response::json(GameEngine::applyToSoloLauf($pdo, (int) $player['id'], $soloEventId));
+});
+
 $router->post('/api/club/chat/send', function (array $body) use ($pdo, $requirePlayer) {
     $player = $requirePlayer();
     $text = (string) ($body['body'] ?? '');
@@ -270,6 +276,21 @@ $router->post('/api/admin/events/create', function (array $body) use ($pdo, $req
 $router->post('/api/admin/events/delete', function (array $body) use ($pdo, $requireAdmin) {
     $requireAdmin();
     Response::json(Admin::deleteEvent($pdo, (int) ($body['id'] ?? 0)));
+});
+
+$router->get('/api/admin/solo-laeufe', function () use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(Admin::listSoloLaeufe($pdo));
+});
+
+$router->post('/api/admin/solo-laeufe/create', function (array $body) use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(Admin::createSoloLauf($pdo, $body));
+});
+
+$router->post('/api/admin/solo-laeufe/delete', function (array $body) use ($pdo, $requireAdmin) {
+    $requireAdmin();
+    Response::json(Admin::deleteSoloLauf($pdo, (int) ($body['id'] ?? 0)));
 });
 
 $router->get('/api/admin/seasons', function () use ($pdo, $requireAdmin) {

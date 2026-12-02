@@ -622,18 +622,26 @@
             bestMaskeQuality(personal.equipment, kindMap),
             equipmentHasKind(personal.equipment, 'fell', kindMap)
         );
-        const ready = personal.hasMaskeAndFell;
+        const hasGear = personal.hasMaskeAndFell;
+        const soloLauf = state.soloLauf || { completed: false, pending: null, open: [] };
+        const clubGateReady = hasGear && soloLauf.completed;
 
-        el('onboarding-hint').textContent = ready
-            ? 'Du hast eine eigene Maske und ein Fell - gründe einen Verein oder bewirb dich bei einem bestehenden.'
-            : 'Sammle Material und kaufe dir zuerst im Shop eine eigene Maske und ein Fell, bevor du ins Vereinsleben einsteigen kannst.';
+        el('onboarding-hint').textContent = !hasGear
+            ? 'Sammle Material und kaufe dir zuerst im Shop eine eigene Maske und ein Fell, bevor du ins Vereinsleben einsteigen kannst.'
+            : !soloLauf.completed
+                ? 'Du hast eine eigene Maske und ein Fell - bestehe jetzt einen Solo-Lauf, bevor du einen Verein gründen oder dich bewerben kannst.'
+                : 'Du hast einen Solo-Lauf bestanden - gründe einen Verein oder bewirb dich bei einem bestehenden.';
 
         el('p-holz').textContent = personal.holz;
         el('p-fell').textContent = personal.fell;
         el('p-metall').textContent = personal.metall;
         el('p-pigment').textContent = personal.pigment;
 
-        el('club-choice-panel').classList.toggle('hidden', !ready);
+        el('solo-lauf-panel').classList.toggle('hidden', !hasGear || soloLauf.completed);
+        el('club-choice-panel').classList.toggle('hidden', !clubGateReady);
+        if (hasGear && !soloLauf.completed) {
+            renderSoloLaufPanel(soloLauf);
+        }
         el('onboarding-quests').innerHTML = questsSectionMarkup(state.quests);
         el('onboarding-lexikon').innerHTML = lexikonSectionMarkup(state.lexikon);
         renderShop();
@@ -654,6 +662,39 @@
         });
         if ((state.clubs || []).length === 0) {
             list.innerHTML = '<p class="hint">Noch kein Verein gegründet - sei der Erste.</p>';
+        }
+    }
+
+    function renderSoloLaufPanel(soloLauf) {
+        const list = el('solo-lauf-list');
+        if (soloLauf.pending) {
+            el('solo-lauf-hint').textContent = 'Angemeldet: wartet auf den Termin.';
+            list.innerHTML = `
+                <div class="club-list-item">
+                    <div>
+                        <div class="name">${escapeHtml(soloLauf.pending.name)}</div>
+                        <div class="meta">Termin: ${new Date(soloLauf.pending.slotAt * 1000).toLocaleString('de-AT')}</div>
+                    </div>
+                </div>
+            `;
+            return;
+        }
+        el('solo-lauf-hint').textContent = 'Melde dich für einen Solo-Lauf an.';
+        list.innerHTML = '';
+        (soloLauf.open || []).forEach(s => {
+            const row = document.createElement('div');
+            row.className = 'club-list-item';
+            row.innerHTML = `
+                <div>
+                    <div class="name">${escapeHtml(s.name)}</div>
+                    <div class="meta">Termin: ${new Date(s.slotAt * 1000).toLocaleString('de-AT')} · Frist: ${new Date(s.applicationDeadline * 1000).toLocaleString('de-AT')}</div>
+                </div>
+                <button class="btn primary" data-apply-solo-lauf="${s.id}">Anmelden</button>
+            `;
+            list.appendChild(row);
+        });
+        if ((soloLauf.open || []).length === 0) {
+            list.innerHTML = '<p class="hint">Aktuell kein Solo-Lauf offen - bald wieder verfügbar.</p>';
         }
     }
 
@@ -1103,6 +1144,18 @@
     el('onboarding-screen').addEventListener('click', async (evt) => {
         if (await handleMinigameAndGatherClicks(evt)) return;
         if (await handleMaskPickerClicks(evt)) return;
+
+        const soloBtn = evt.target.closest('[data-apply-solo-lauf]');
+        if (soloBtn) {
+            try {
+                await Api.post('/solo-lauf/apply', { soloEventId: parseInt(soloBtn.dataset.applySoloLauf, 10) });
+                el('solo-lauf-error').textContent = '';
+                await refresh();
+            } catch (e) {
+                el('solo-lauf-error').textContent = e.message || 'Anmeldung fehlgeschlagen';
+            }
+            return;
+        }
 
         if (evt.target.closest('#shop-open-btn')) {
             showShop();

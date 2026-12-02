@@ -470,6 +470,14 @@ final class GameEngine
         return in_array('maske', $types, true) && in_array('fell', $types, true);
     }
 
+    private static function hasCompletedSoloLauf(PDO $pdo, int $playerId): bool
+    {
+        $stmt = $pdo->prepare('SELECT completed_solo_lauf FROM players WHERE id = ?');
+        $stmt->execute([$playerId]);
+
+        return (bool) $stmt->fetchColumn();
+    }
+
     private static function chopPosition(PDO $pdo, float $elapsedSeconds): float
     {
         $periodSeconds = GameConfig::get($pdo, 'CHOP_PERIOD_SECONDS', self::CHOP_PERIOD_SECONDS);
@@ -1044,6 +1052,9 @@ final class GameEngine
         if (!self::hasOwnMaskeAndFell($pdo, $playerId)) {
             Response::error('Du brauchst zuerst eine eigene Maske und ein Fell, bevor du einen Verein gründen kannst', 403);
         }
+        if (!self::hasCompletedSoloLauf($pdo, $playerId)) {
+            Response::error('Du musst zuerst einen Solo-Lauf bestehen, bevor du einen Verein gründen kannst', 403);
+        }
 
         try {
             $pdo->prepare('INSERT INTO clubs (name, obmann_player_id) VALUES (?, ?)')
@@ -1080,6 +1091,9 @@ final class GameEngine
         }
         if (!self::hasOwnMaskeAndFell($pdo, $playerId)) {
             Response::error('Du brauchst zuerst eine eigene Maske und ein Fell, bevor du dich bewerben kannst', 403);
+        }
+        if (!self::hasCompletedSoloLauf($pdo, $playerId)) {
+            Response::error('Du musst zuerst einen Solo-Lauf bestehen, bevor du dich bewerben kannst', 403);
         }
 
         $clubStmt = $pdo->prepare('SELECT 1 FROM clubs WHERE id = ?');
@@ -1426,6 +1440,195 @@ final class GameEngine
     }
 
     /**
+     * Läuft wie resolveDueEvents() am Anfang jeder Anfrage, aber mit eigenem GET_LOCK (eigener
+     * Namensraum, keine unnötige Kontention mit der Vereins-Veranstaltungs-Auflösung) und OHNE
+     * Zufallsauslosung: löst zum TERMIN (slot_at) auf, nicht zur Bewerbungsfrist (siehe Migration
+     * 019-Kommentar) - jeder Bewerber, der zum Termin noch die Mindest-Ausrüstungsqualität UND
+     * weiterhin Maske+Fell besitzt, besteht. "Client nie vertrauen"-Nachprüfung analog
+     * maskVariantAllowed(): zwischen Anmeldung und Termin könnte sich die eigene Ausrüstung
+     * geändert haben - der serverseitige Zustand JETZT entscheidet, nicht der Zustand bei der
+     * Anmeldung.
+     */
+    public static function resolveDueSoloLaeufe(PDO $pdo): void
+    {
+        $pdo->query("SELECT GET_LOCK('perchten_solo_lauf_resolution', 5)")->fetchColumn();
+
+        try {
+            $stmt = $pdo->query(
+                "SELECT id, min_equipment_quality, reward_holz, reward_fell, reward_metall, reward_pigment
+                 FROM solo_events WHERE resolved = 0 AND slot_at <= UTC_TIMESTAMP()"
+            );
+
+            foreach ($stmt->fetchAll() as $event) {
+                $pdo->beginTransaction();
+                try {
+                    $appsStmt = $pdo->prepare(
+                        "SELECT player_id FROM solo_event_applications WHERE solo_event_id = ? AND status = 'pending'"
+                    );
+                    $appsStmt->execute([$event['id']]);
+                    $playerIds = $appsStmt->fetchAll(PDO::FETCH_COLUMN);
+
+                    foreach ($playerIds as $playerId) {
+                        $stillHasEquipment = self::hasOwnMaskeAndFell($pdo, (int) $playerId);
+                        $stillQualifies = self::ownMaskeQuality($pdo, (int) $playerId) >= (int) $event['min_equipment_quality'];
+                        $passed = $stillHasEquipment && $stillQualifies;
+
+                        $pdo->prepare(
+                            "UPDATE solo_event_applications
+                             SET status = ?, resolved_at = UTC_TIMESTAMP(),
+                                 reward_holz_awarded = ?, reward_fell_awarded = ?, reward_metall_awarded = ?, reward_pigment_awarded = ?
+                             WHERE solo_event_id = ? AND player_id = ?"
+                        )->execute([
+                            $passed ? 'completed' : 'failed',
+                            $passed ? $event['reward_holz'] : 0,
+                            $passed ? $event['reward_fell'] : 0,
+                            $passed ? $event['reward_metall'] : 0,
+                            $passed ? $event['reward_pigment'] : 0,
+                            $event['id'], $playerId,
+                        ]);
+
+                        if ($passed) {
+                            self::creditResource($pdo, (int) $playerId, 'holz', (int) $event['reward_holz']);
+                            self::creditResource($pdo, (int) $playerId, 'fell', (int) $event['reward_fell']);
+                            self::creditResource($pdo, (int) $playerId, 'metall', (int) $event['reward_metall']);
+                            self::creditResource($pdo, (int) $playerId, 'pigment', (int) $event['reward_pigment']);
+                            $pdo->prepare('UPDATE players SET completed_solo_lauf = 1 WHERE id = ?')->execute([$playerId]);
+                        }
+                    }
+
+                    $pdo->prepare('UPDATE solo_events SET resolved = 1 WHERE id = ?')->execute([$event['id']]);
+                    $pdo->commit();
+                } catch (Throwable $e) {
+                    if ($pdo->inTransaction()) {
+                        $pdo->rollBack();
+                    }
+                    throw $e;
+                }
+            }
+        } finally {
+            $pdo->query("SELECT RELEASE_LOCK('perchten_solo_lauf_resolution')")->fetchColumn();
+        }
+    }
+
+    private const EVENT_NAME_POOL = [
+        'Adventmarkt-Umzug', 'Rauhnacht-Lauf', 'Dorfplatz-Auftritt', 'Nikolo-Begleitung',
+        'Perchtenlauf am Marktplatz', 'Wintersonnenwend-Feier',
+    ];
+
+    private const SOLO_LAUF_NAME_POOL = [
+        'Erster Schritt im Schnee', 'Allein durchs Dorf', 'Stiller Lauf vor der Rauhnacht',
+        'Probelauf am Waldrand', 'Der erste eigene Auftritt',
+    ];
+
+    /**
+     * Lazy wie ensureDailyQuests(): erzeugt neue Veranstaltungen nach Bedarf, ohne echten Cron
+     * (gleiches "state() läuft bei jeder Anfrage"-Muster). Double-checked locking: der erste
+     * (ungesperrte) COUNT ist der Normalfall (genug offene Veranstaltungen vorhanden) und spart
+     * die GET_LOCK-Rundreise bei jeder einzelnen Anfrage; erst wenn er unter dem Zielwert liegt,
+     * wird gesperrt und unter dem Lock nochmal nachgezählt (zwei parallele Anfragen dürfen nicht
+     * doppelt auffüllen). auto_generated=1 unterscheidet diese Zeilen rein visuell im
+     * Admin-Panel - Admin::createEvent/deleteEvent funktionieren unverändert auf denselben
+     * Zeilen. Erzeugte Events sind IMMER regulär (season_id=NULL, is_finale=0) - keine
+     * automatische Zuordnung zur laufenden Saison, das bleibt bewusst Admin-Sache.
+     */
+    public static function ensureOpenEvents(PDO $pdo): void
+    {
+        $targetCount = max(0, (int) GameConfig::get($pdo, 'EVENT_TARGET_OPEN_COUNT', 4));
+        if ($targetCount === 0) {
+            return;
+        }
+
+        $countStmt = $pdo->query('SELECT COUNT(*) FROM events WHERE resolved = 0 AND application_deadline > UTC_TIMESTAMP()');
+        if ((int) $countStmt->fetchColumn() >= $targetCount) {
+            return;
+        }
+
+        $pdo->query("SELECT GET_LOCK('perchten_event_admin_generation', 5)")->fetchColumn();
+        try {
+            $countStmt = $pdo->query('SELECT COUNT(*) FROM events WHERE resolved = 0 AND application_deadline > UTC_TIMESTAMP()');
+            $missing = $targetCount - (int) $countStmt->fetchColumn();
+            if ($missing <= 0) {
+                return;
+            }
+
+            $deadlineHours = GameConfig::get($pdo, 'EVENT_DEADLINE_HOURS', 24) / self::gameSpeed();
+            $slotHours = GameConfig::get($pdo, 'EVENT_SLOT_HOURS', 48) / self::gameSpeed();
+            $creditsBase = (int) GameConfig::get($pdo, 'EVENT_REWARD_CREDITS_BASE', 80);
+            $reputationBase = (int) GameConfig::get($pdo, 'EVENT_REWARD_REPUTATION_BASE', 15);
+
+            // Zeitlich gestaffelt (jeweils ein weiteres Vielfaches des Offsets je neuer Zeile),
+            // damit nicht alle zugleich ablaufen und im selben Moment wieder neu entstehen.
+            for ($i = 0; $i < $missing; $i++) {
+                $tier = random_int(1, 3);
+                $name = self::EVENT_NAME_POOL[array_rand(self::EVENT_NAME_POOL)];
+                $offset = $i + 1;
+
+                $pdo->prepare(
+                    'INSERT INTO events (name, tier, slot_at, application_deadline, min_members,
+                     min_equipment_quality, max_winners, reward_credits, reward_reputation, auto_generated)
+                     VALUES (?, ?, UTC_TIMESTAMP() + INTERVAL ? SECOND, UTC_TIMESTAMP() + INTERVAL ? SECOND,
+                     ?, ?, 1, ?, ?, 1)'
+                )->execute([
+                    $name, $tier,
+                    (int) ($slotHours * 3600 * $offset), (int) ($deadlineHours * 3600 * $offset),
+                    1, min(1, $tier - 1),
+                    $creditsBase * $tier, $reputationBase * $tier,
+                ]);
+            }
+        } finally {
+            $pdo->query("SELECT RELEASE_LOCK('perchten_event_admin_generation')")->fetchColumn();
+        }
+    }
+
+    /** Analog ensureOpenEvents(), aber für Solo-Läufe. min_equipment_quality bleibt immer 0
+        (personalCraft() stellt für Einzelspieler ohnehin nur Qualität 1 her - siehe
+        Admin::createSoloLauf()-Deckelung - automatisch erzeugte Läufe verlangen sicherheitshalber
+        gar keine Mindestqualität, um niemanden unerreichbar auszusperren). */
+    public static function ensureOpenSoloLaeufe(PDO $pdo): void
+    {
+        $targetCount = max(0, (int) GameConfig::get($pdo, 'SOLO_LAUF_TARGET_OPEN_COUNT', 3));
+        if ($targetCount === 0) {
+            return;
+        }
+
+        $countStmt = $pdo->query('SELECT COUNT(*) FROM solo_events WHERE resolved = 0 AND application_deadline > UTC_TIMESTAMP()');
+        if ((int) $countStmt->fetchColumn() >= $targetCount) {
+            return;
+        }
+
+        $pdo->query("SELECT GET_LOCK('perchten_solo_lauf_admin_generation', 5)")->fetchColumn();
+        try {
+            $countStmt = $pdo->query('SELECT COUNT(*) FROM solo_events WHERE resolved = 0 AND application_deadline > UTC_TIMESTAMP()');
+            $missing = $targetCount - (int) $countStmt->fetchColumn();
+            if ($missing <= 0) {
+                return;
+            }
+
+            $deadlineHours = GameConfig::get($pdo, 'SOLO_LAUF_DEADLINE_HOURS', 6) / self::gameSpeed();
+            $slotHours = GameConfig::get($pdo, 'SOLO_LAUF_SLOT_HOURS', 12) / self::gameSpeed();
+            $rewardMaterial = (int) GameConfig::get($pdo, 'SOLO_LAUF_REWARD_MATERIAL', 15);
+
+            for ($i = 0; $i < $missing; $i++) {
+                $name = self::SOLO_LAUF_NAME_POOL[array_rand(self::SOLO_LAUF_NAME_POOL)];
+                $offset = $i + 1;
+
+                $pdo->prepare(
+                    'INSERT INTO solo_events (name, slot_at, application_deadline, min_equipment_quality,
+                     reward_holz, reward_fell, reward_metall, reward_pigment, auto_generated)
+                     VALUES (?, UTC_TIMESTAMP() + INTERVAL ? SECOND, UTC_TIMESTAMP() + INTERVAL ? SECOND,
+                     0, ?, ?, ?, ?, 1)'
+                )->execute([
+                    $name,
+                    (int) ($slotHours * 3600 * $offset), (int) ($deadlineHours * 3600 * $offset),
+                    $rewardMaterial, $rewardMaterial, $rewardMaterial, $rewardMaterial,
+                ]);
+            }
+        } finally {
+            $pdo->query("SELECT RELEASE_LOCK('perchten_solo_lauf_admin_generation')")->fetchColumn();
+        }
+    }
+
+    /**
      * Wird vom Finale-Event einer Saison ausgelöst (resolveDueEvents()), läuft innerhalb
      * derselben GET_LOCK-Sperre - keine eigene Sperre nötig. Rangliste kommt aus den bereits
      * aufgelösten event_results der Saison, nicht aus clubs.reputation (das ist eine
@@ -1624,6 +1827,123 @@ final class GameEngine
         }
 
         return ['status' => 'ok'];
+    }
+
+    // --- Solo-Lauf (harte Vorstufe vor dem Vereinsleben) ---------------------------------------
+
+    public static function listOpenSoloLaeufe(PDO $pdo): array
+    {
+        $stmt = $pdo->query(
+            'SELECT * FROM solo_events WHERE resolved = 0 AND application_deadline > UTC_TIMESTAMP() ORDER BY slot_at ASC'
+        );
+
+        return ['soloLaeufe' => array_map(fn ($e) => [
+            'id' => (int) $e['id'],
+            'name' => $e['name'],
+            'slotAt' => self::toEpoch($e['slot_at']),
+            'applicationDeadline' => self::toEpoch($e['application_deadline']),
+            'minEquipmentQuality' => (int) $e['min_equipment_quality'],
+            'rewardHolz' => (int) $e['reward_holz'],
+            'rewardFell' => (int) $e['reward_fell'],
+            'rewardMetall' => (int) $e['reward_metall'],
+            'rewardPigment' => (int) $e['reward_pigment'],
+        ], $stmt->fetchAll())];
+    }
+
+    /**
+     * Keine Club-/Mitglieder-Prüfung (anders als applyToEvent) - rein individuell. Zusätzliche
+     * Schutzschranken gegenüber dem Vereins-Vorbild: wer schon im Vereinsleben ist, bewirbt sich
+     * hier nicht mehr (eigener Gate-Zweck erfüllt); wer schon bestanden hat, kann die Belohnung
+     * nicht per Mehrfachanmeldung weiterfarmen; eine offene (pending) Bewerbung reicht, nach
+     * einem gescheiterten Lauf darf erneut angetreten werden.
+     */
+    public static function applyToSoloLauf(PDO $pdo, int $playerId, int $soloEventId): array
+    {
+        $pdo->beginTransaction();
+
+        try {
+            $playerStmt = $pdo->prepare('SELECT completed_solo_lauf FROM players WHERE id = ? FOR UPDATE');
+            $playerStmt->execute([$playerId]);
+            $player = $playerStmt->fetch();
+            if ($player === false) {
+                $pdo->rollBack();
+                Response::error('Spieler nicht gefunden', 404);
+            }
+            if ((bool) $player['completed_solo_lauf']) {
+                $pdo->rollBack();
+                Response::error('Du hast bereits einen Solo-Lauf bestanden', 409);
+            }
+            if (self::findClubAsObmann($pdo, $playerId) !== false || self::findMembership($pdo, $playerId) !== false) {
+                $pdo->rollBack();
+                Response::error('Du bist bereits im Vereinsleben - kein Solo-Lauf mehr nötig', 409);
+            }
+
+            $pendingStmt = $pdo->prepare("SELECT 1 FROM solo_event_applications WHERE player_id = ? AND status = 'pending'");
+            $pendingStmt->execute([$playerId]);
+            if ($pendingStmt->fetch() !== false) {
+                $pdo->rollBack();
+                Response::error('Du hast bereits eine offene Solo-Lauf-Anmeldung', 409);
+            }
+
+            $eventStmt = $pdo->prepare('SELECT * FROM solo_events WHERE id = ? AND resolved = 0 FOR UPDATE');
+            $eventStmt->execute([$soloEventId]);
+            $event = $eventStmt->fetch();
+            if ($event === false) {
+                $pdo->rollBack();
+                Response::error('Solo-Lauf existiert nicht oder ist bereits entschieden', 404);
+            }
+            if ($event['application_deadline'] <= self::now()->format('Y-m-d H:i:s')) {
+                $pdo->rollBack();
+                Response::error('Bewerbungsfrist ist abgelaufen', 409);
+            }
+
+            $ownQuality = self::ownMaskeQuality($pdo, $playerId);
+            if ($ownQuality < (int) $event['min_equipment_quality']) {
+                $pdo->rollBack();
+                Response::error('Ausrüstung nicht hochwertig genug', 422);
+            }
+
+            try {
+                $pdo->prepare('INSERT INTO solo_event_applications (solo_event_id, player_id) VALUES (?, ?)')
+                    ->execute([$soloEventId, $playerId]);
+            } catch (PDOException $e) {
+                if ((int) $e->getCode() === 23000 || str_contains($e->getMessage(), '1062')) {
+                    $pdo->rollBack();
+                    Response::error('Du hast dich bereits für diesen Solo-Lauf angemeldet', 409);
+                }
+                throw $e;
+            }
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['status' => 'ok'];
+    }
+
+    private static function soloLaufOverview(PDO $pdo, int $playerId, bool $completed): array
+    {
+        $pendingStmt = $pdo->prepare(
+            "SELECT se.id, se.name, se.slot_at FROM solo_event_applications sea
+             JOIN solo_events se ON se.id = sea.solo_event_id
+             WHERE sea.player_id = ? AND sea.status = 'pending' LIMIT 1"
+        );
+        $pendingStmt->execute([$playerId]);
+        $pending = $pendingStmt->fetch();
+
+        return [
+            'completed' => $completed,
+            'pending' => $pending !== false ? [
+                'soloEventId' => (int) $pending['id'],
+                'name' => $pending['name'],
+                'slotAt' => self::toEpoch($pending['slot_at']),
+            ] : null,
+            'open' => self::listOpenSoloLaeufe($pdo)['soloLaeufe'],
+        ];
     }
 
     public static function equipmentCatalog(PDO $pdo): array
@@ -1868,6 +2188,9 @@ final class GameEngine
     public static function state(PDO $pdo, array $player): array
     {
         self::resolveDueEvents($pdo);
+        self::resolveDueSoloLaeufe($pdo);
+        self::ensureOpenEvents($pdo);
+        self::ensureOpenSoloLaeufe($pdo);
 
         $playerId = (int) $player['id'];
         $ownMaskeQuality = self::ownMaskeQuality($pdo, $playerId);
@@ -1959,10 +2282,12 @@ final class GameEngine
                 'qualityLevel' => (int) $e['quality_level'],
             ], $equipmentStmt->fetchAll()),
             'hasMaskeAndFell' => self::hasOwnMaskeAndFell($pdo, $playerId),
+            'completedSoloLauf' => (bool) $playerRow['completed_solo_lauf'],
         ];
         $result['season'] = self::currentSeasonOverview($pdo, 0);
         $result['quests'] = self::dailyQuestsOverview($pdo, $playerId, false);
         $result['lexikon'] = self::lexikonOverview($lexikonTiers, 0);
+        $result['soloLauf'] = self::soloLaufOverview($pdo, $playerId, (bool) $playerRow['completed_solo_lauf']);
 
         return $result;
     }
