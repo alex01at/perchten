@@ -24,6 +24,18 @@
         </div>
     </div>
 
+    <!-- Berichte/Urkunden - von überall per Header- bzw. Onboarding-Link erreichbar. Zeigt
+         entweder die Liste oder (nach Klick auf einen Eintrag) die volle Urkunde. -->
+    <div id="bericht-overlay" class="chop-overlay hidden">
+        <div class="chop-modal bericht-modal">
+            <div class="bericht-modal-header">
+                <h2>Berichte</h2>
+                <button class="btn" id="bericht-close-btn">Schließen</button>
+            </div>
+            <div id="bericht-overlay-content"></div>
+        </div>
+    </div>
+
     <!-- Login/Registrierung -->
     <div id="login-screen">
         <h1>Perchten</h1>
@@ -41,6 +53,7 @@
     <div id="onboarding-screen" class="hidden" style="justify-content: flex-start; padding-top: 40px;">
         <h1>Willkommen, <span id="onboarding-username"></span></h1>
         <button class="btn lexikon-link-btn" id="onboarding-lexikon-open-btn">📖 Lexikon</button>
+        <button class="btn lexikon-link-btn" id="onboarding-bericht-open-btn">📜 Berichte</button>
         <div id="avatar-display"></div>
         <p class="hint" id="onboarding-hint"></p>
 
@@ -114,6 +127,7 @@
             <div class="tab-panel active" id="tab-verein"></div>
             <div class="tab-panel" id="tab-werkstatt"></div>
             <div class="tab-panel" id="tab-veranstaltungen"></div>
+            <div class="tab-panel" id="tab-berichte"></div>
         </div>
 
         <div id="bottom-nav">
@@ -127,6 +141,9 @@
             <button class="nav-btn" data-tab="veranstaltungen">
                 <span>📅</span><span>Veranstaltungen</span>
             </button>
+            <button class="nav-btn" data-tab="berichte">
+                <span>📜</span><span>Berichte</span>
+            </button>
         </div>
     </div>
 
@@ -135,6 +152,9 @@
     <div class="version-badge" id="version-badge"></div>
 </div>
 
+<!-- Erster externer Script-Dependency im Projekt - nur fürs Urkunden-Export/Teilen (siehe
+     Berichte-Tab), Version gepinnt, Integrity-Hash gegen die echte Auslieferung verifiziert. -->
+<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" integrity="sha384-ZZ1pncU3bQe8y31yfZdMFdSpttDoPmOZg2wguVK9almUodir1PghgT0eY7Mrty8H" crossorigin="anonymous"></script>
 <script src="config.js"></script>
 <script src="js/api.js"></script>
 <script src="js/chop-minigame.js"></script>

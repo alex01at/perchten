@@ -608,6 +608,7 @@
         renderVereinTab();
         renderWerkstattTab();
         renderVeranstaltungenTab();
+        renderBerichteTab();
     }
 
     function renderOnboarding() {
@@ -1048,6 +1049,124 @@
         el('tab-veranstaltungen').innerHTML = html;
     }
 
+    // --- Berichte/Urkunden ---------------------------------------------------
+
+    let currentBerichtEntry = null;
+
+    function berichtIcon(entry) {
+        if (entry.kind === 'club_event') return entry.outcome === 'won' ? '🏆' : '📜';
+        if (entry.kind === 'season') return entry.rankPosition <= 3 ? '🏆' : '📜';
+        return entry.status === 'completed' ? '🔥' : '🌑';
+    }
+
+    function berichtDate(entry) {
+        return new Date(entry.resolvedAt * 1000).toLocaleDateString('de-AT', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    }
+
+    function berichtStatsLine(entry) {
+        const parts = [];
+        if (entry.kind === 'club_event') {
+            if (entry.rewardCredits) parts.push(`${entry.rewardCredits} Kasse`);
+            if (entry.rewardReputation) parts.push(`${entry.rewardReputation} Ansehen`);
+        }
+        if (entry.kind === 'season') {
+            if (entry.bonusCredits) parts.push(`${entry.bonusCredits} Kasse`);
+            if (entry.bonusReputation) parts.push(`${entry.bonusReputation} Ansehen`);
+        }
+        ['Holz', 'Fell', 'Metall', 'Pigment'].forEach(mat => {
+            const v = entry['reward' + mat];
+            if (v) parts.push(`${v} ${mat}`);
+        });
+        return parts.join(' · ') || 'Keine Belohnung';
+    }
+
+    async function fetchBerichte() {
+        try {
+            const data = await Api.get('/berichte');
+            state.berichte = data.berichte || [];
+        } catch (e) {
+            showToast(e.message || 'Berichte konnten nicht geladen werden');
+            state.berichte = [];
+        }
+    }
+
+    function berichteListMarkup(entries) {
+        if (!entries || entries.length === 0) return '<p class="hint">Noch keine Berichte vorhanden.</p>';
+
+        return entries.map(e => `
+            <div class="bericht-row outcome-${e.outcome || e.status || ''}" data-bericht-open="${e.kind}:${e.id}">
+                <span class="bericht-row-icon">${berichtIcon(e)}</span>
+                <div class="bericht-row-main">
+                    <span class="bericht-row-title">${escapeHtml(e.title)}</span>
+                    <span class="bericht-row-date">${berichtDate(e)}</span>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    function renderBerichteTab() {
+        el('tab-berichte').innerHTML = `<div class="panel"><h2>Berichte</h2>${berichteListMarkup(state.berichte)}</div>`;
+    }
+
+    function renderBerichtOverlay(entry) {
+        currentBerichtEntry = entry;
+        el('bericht-overlay-content').innerHTML = `
+            <div class="urkunde-card" id="urkunde-export-target">
+                <div class="urkunde-ornament urkunde-ornament-tl">❖</div>
+                <div class="urkunde-ornament urkunde-ornament-tr">❖</div>
+                <div class="urkunde-kind-icon">${berichtIcon(entry)}</div>
+                <h3 class="urkunde-title">${escapeHtml(entry.title)}</h3>
+                <p class="urkunde-narrative">${escapeHtml(entry.narrative)}</p>
+                <div class="urkunde-stats">${escapeHtml(berichtStatsLine(entry))}</div>
+                <div class="urkunde-date">${berichtDate(entry)}</div>
+                <div class="urkunde-ornament urkunde-ornament-bl">❖</div>
+                <div class="urkunde-ornament urkunde-ornament-br">❖</div>
+            </div>
+            <div class="bericht-actions">
+                <button class="btn" id="bericht-export-btn">📥 Export</button>
+                <button class="btn primary" id="bericht-share-btn">📤 Teilen</button>
+            </div>
+        `;
+        el('bericht-overlay').classList.remove('hidden');
+    }
+
+    async function renderCertificateToBlob() {
+        const node = el('urkunde-export-target');
+        const canvas = await html2canvas(node, { backgroundColor: '#221a12', scale: 2 });
+        return new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    }
+
+    function downloadBlob(blob, filename) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+    }
+
+    async function exportCertificate() {
+        const blob = await renderCertificateToBlob();
+        downloadBlob(blob, `urkunde-${currentBerichtEntry.kind}-${currentBerichtEntry.id}.png`);
+    }
+
+    async function shareCertificate() {
+        const blob = await renderCertificateToBlob();
+        const file = new File([blob], `urkunde-${currentBerichtEntry.kind}-${currentBerichtEntry.id}.png`, { type: 'image/png' });
+
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+            try {
+                await navigator.share({ files: [file], title: 'Perchten-Urkunde' });
+                return;
+            } catch (e) {
+                if (e.name === 'AbortError') return;
+            }
+        }
+        downloadBlob(blob, `urkunde-${currentBerichtEntry.kind}-${currentBerichtEntry.id}.png`);
+    }
+
     function escapeHtml(str) {
         const div = document.createElement('div');
         div.textContent = str;
@@ -1065,6 +1184,10 @@
             startChatPolling();
         } else {
             stopChatPolling();
+        }
+
+        if (tab === 'berichte') {
+            fetchBerichte().then(renderBerichteTab);
         }
     }
 
@@ -1290,12 +1413,41 @@
     });
 
     // --- Lexikon - von überall per Header-Link erreichbar (siehe lexikon-overlay in index.html) -
-    document.addEventListener('click', (evt) => {
+    // Berichte/Urkunden hängen im selben delegierten Listener (gleiches closest()-Muster).
+    document.addEventListener('click', async (evt) => {
         if (evt.target.closest('#main-lexikon-open-btn') || evt.target.closest('#onboarding-lexikon-open-btn')) {
             renderLexikonOverlay();
             el('lexikon-overlay').classList.remove('hidden');
-        } else if (evt.target.closest('#lexikon-close-btn') || evt.target === el('lexikon-overlay')) {
+            return;
+        }
+        if (evt.target.closest('#lexikon-close-btn') || evt.target === el('lexikon-overlay')) {
             el('lexikon-overlay').classList.add('hidden');
+            return;
+        }
+
+        if (evt.target.closest('#onboarding-bericht-open-btn')) {
+            await fetchBerichte();
+            el('bericht-overlay-content').innerHTML = `<div class="panel"><h2>Deine Berichte</h2>${berichteListMarkup(state.berichte)}</div>`;
+            el('bericht-overlay').classList.remove('hidden');
+            return;
+        }
+        const berichtRow = evt.target.closest('[data-bericht-open]');
+        if (berichtRow) {
+            const [kind, id] = berichtRow.dataset.berichtOpen.split(':');
+            const entry = (state.berichte || []).find(e => e.kind === kind && String(e.id) === id);
+            if (entry) renderBerichtOverlay(entry);
+            return;
+        }
+        if (evt.target.closest('#bericht-close-btn') || evt.target === el('bericht-overlay')) {
+            el('bericht-overlay').classList.add('hidden');
+            return;
+        }
+        if (evt.target.closest('#bericht-export-btn')) {
+            try { await exportCertificate(); } catch (e) { showToast('Export fehlgeschlagen'); }
+            return;
+        }
+        if (evt.target.closest('#bericht-share-btn')) {
+            try { await shareCertificate(); } catch (e) { showToast('Teilen fehlgeschlagen'); }
         }
     });
 

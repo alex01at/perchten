@@ -183,6 +183,11 @@ $router->get('/api/club/chat/messages', function () use ($pdo, $requirePlayer) {
     Response::json(GameEngine::listClubChatMessages($pdo, (int) $player['id'], $afterId));
 });
 
+$router->get('/api/berichte', function () use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    Response::json(GameEngine::berichte($pdo, (int) $player['id']));
+});
+
 // --- Admin-Panel (www/admin.html) - eigene Auth, siehe AdminAuth.php -------------------------
 
 $router->post('/api/admin/login', function (array $body) use ($pdo) {

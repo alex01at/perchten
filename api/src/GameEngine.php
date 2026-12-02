@@ -2292,6 +2292,203 @@ final class GameEngine
         return $result;
     }
 
+    // --- Berichte (Urkunden-Feed: aufgelöste Vereins-Events, Saisons, eigene Solo-Läufe) --------
+
+    /**
+     * Reine Lesefunktion - rührt an keiner bestehenden Auflösungslogik (resolveDueEvents(),
+     * resolveSeason(), resolveDueSoloLaeufe() bleiben unverändert). Bewusst NICHT Teil von
+     * state() (das alle 25s gepollt wird) - wird nur beim Öffnen des Berichte-Tabs abgerufen.
+     * Solo-Lauf-Historie bleibt persönlich (an playerId gebunden), nicht Vereinssache - auch nach
+     * Vereinsbeitritt sieht nur der Spieler selbst seine eigenen vergangenen Solo-Läufe.
+     */
+    public static function berichte(PDO $pdo, int $playerId): array
+    {
+        $club = self::findClubAsObmann($pdo, $playerId);
+        if ($club === false) {
+            $membership = self::findMembership($pdo, $playerId);
+            if ($membership !== false) {
+                $clubStmt = $pdo->prepare('SELECT * FROM clubs WHERE id = ?');
+                $clubStmt->execute([$membership['club_id']]);
+                $club = $clubStmt->fetch();
+            }
+        }
+        $clubId = $club !== false ? (int) $club['id'] : null;
+
+        $entries = [];
+        if ($clubId !== null) {
+            $entries = array_merge($entries, self::clubEventReports($pdo, $clubId));
+            $entries = array_merge($entries, self::clubSeasonReports($pdo, $clubId));
+        }
+        $entries = array_merge($entries, self::soloLaufReports($pdo, $playerId));
+
+        usort($entries, fn ($a, $b) => $b['resolvedAt'] <=> $a['resolvedAt']);
+        $entries = array_slice($entries, 0, 50);
+
+        return ['berichte' => array_map(fn ($e) => $e + ['narrative' => self::berichtNarrative($e)], $entries)];
+    }
+
+    private static function clubEventReports(PDO $pdo, int $clubId): array
+    {
+        $stmt = $pdo->prepare(
+            'SELECT er.id, er.outcome, er.resolved_at,
+                    er.reward_credits_awarded, er.reward_reputation_awarded,
+                    er.reward_holz_awarded, er.reward_fell_awarded, er.reward_metall_awarded, er.reward_pigment_awarded,
+                    e.name AS event_name, e.tier, e.slot_at
+             FROM event_results er JOIN events e ON e.id = er.event_id
+             WHERE er.club_id = ? ORDER BY er.resolved_at DESC LIMIT 50'
+        );
+        $stmt->execute([$clubId]);
+
+        return array_map(fn ($r) => [
+            'kind' => 'club_event',
+            'id' => (int) $r['id'],
+            'resolvedAt' => self::toEpoch($r['resolved_at']),
+            'title' => $r['event_name'],
+            'outcome' => $r['outcome'],
+            'tier' => (int) $r['tier'],
+            'slotAt' => self::toEpoch($r['slot_at']),
+            'rewardCredits' => (int) $r['reward_credits_awarded'],
+            'rewardReputation' => (int) $r['reward_reputation_awarded'],
+            'rewardHolz' => (int) $r['reward_holz_awarded'],
+            'rewardFell' => (int) $r['reward_fell_awarded'],
+            'rewardMetall' => (int) $r['reward_metall_awarded'],
+            'rewardPigment' => (int) $r['reward_pigment_awarded'],
+        ], $stmt->fetchAll());
+    }
+
+    private static function clubSeasonReports(PDO $pdo, int $clubId): array
+    {
+        $stmt = $pdo->prepare(
+            'SELECT sr.id, sr.rank_position, sr.reputation_earned,
+                    sr.bonus_credits_awarded, sr.bonus_reputation_awarded, sr.resolved_at,
+                    s.name AS season_name
+             FROM season_results sr JOIN seasons s ON s.id = sr.season_id
+             WHERE sr.club_id = ? ORDER BY sr.resolved_at DESC LIMIT 50'
+        );
+        $stmt->execute([$clubId]);
+
+        return array_map(fn ($r) => [
+            'kind' => 'season',
+            'id' => (int) $r['id'],
+            'resolvedAt' => self::toEpoch($r['resolved_at']),
+            'title' => $r['season_name'],
+            'rankPosition' => (int) $r['rank_position'],
+            'reputationEarned' => (int) $r['reputation_earned'],
+            'bonusCredits' => (int) $r['bonus_credits_awarded'],
+            'bonusReputation' => (int) $r['bonus_reputation_awarded'],
+        ], $stmt->fetchAll());
+    }
+
+    private static function soloLaufReports(PDO $pdo, int $playerId): array
+    {
+        $stmt = $pdo->prepare(
+            "SELECT sea.id, sea.status, sea.resolved_at,
+                    sea.reward_holz_awarded, sea.reward_fell_awarded, sea.reward_metall_awarded, sea.reward_pigment_awarded,
+                    se.name AS solo_event_name, se.slot_at
+             FROM solo_event_applications sea JOIN solo_events se ON se.id = sea.solo_event_id
+             WHERE sea.player_id = ? AND sea.status IN ('completed', 'failed') AND sea.resolved_at IS NOT NULL
+             ORDER BY sea.resolved_at DESC LIMIT 50"
+        );
+        $stmt->execute([$playerId]);
+
+        return array_map(fn ($r) => [
+            'kind' => 'solo_lauf',
+            'id' => (int) $r['id'],
+            'resolvedAt' => self::toEpoch($r['resolved_at']),
+            'title' => $r['solo_event_name'],
+            'status' => $r['status'],
+            'slotAt' => self::toEpoch($r['slot_at']),
+            'rewardHolz' => (int) $r['reward_holz_awarded'],
+            'rewardFell' => (int) $r['reward_fell_awarded'],
+            'rewardMetall' => (int) $r['reward_metall_awarded'],
+            'rewardPigment' => (int) $r['reward_pigment_awarded'],
+        ], $stmt->fetchAll());
+    }
+
+    /**
+     * Feste deutsche Textvorlagen statt KI-generierter Prosa (dieses Backend hat keine
+     * LLM-Anbindung) - 3 Varianten je Art/Ausgang, deterministisch per id%3 gewählt, damit
+     * derselbe Bericht bei jedem Abruf denselben Text liefert. Vereins-Events lösen per
+     * Zufalls-Auslosung ZUR BEWERBUNGSFRIST auf (resolveDueEvents()), nicht durch einen
+     * tatsächlichen Auftritt zum Termin - Formulierungen sprechen daher bewusst von
+     * "ausgelost"/"Zuschlag", nie von "aufgetreten"/"verloren".
+     */
+    public static function berichtNarrative(array $entry): string
+    {
+        $pick = fn (array $templates) => $templates[$entry['id'] % count($templates)];
+        $date = fn (int $epoch) => (new DateTimeImmutable('@' . $epoch))
+            ->setTimezone(new DateTimeZone('Europe/Vienna'))->format('d.m.Y');
+
+        if ($entry['kind'] === 'club_event') {
+            $rewardParts = array_filter([
+                $entry['rewardCredits'] > 0 ? $entry['rewardCredits'] . ' Kasse' : null,
+                $entry['rewardReputation'] > 0 ? $entry['rewardReputation'] . ' Ansehen' : null,
+                $entry['rewardHolz'] > 0 ? $entry['rewardHolz'] . ' Holz' : null,
+                $entry['rewardFell'] > 0 ? $entry['rewardFell'] . ' Fell' : null,
+                $entry['rewardMetall'] > 0 ? $entry['rewardMetall'] . ' Metall' : null,
+                $entry['rewardPigment'] > 0 ? $entry['rewardPigment'] . ' Pigment' : null,
+            ]);
+            $rewardText = $rewardParts !== [] ? implode(', ', $rewardParts) : 'keine Belohnung';
+
+            if ($entry['outcome'] === 'won') {
+                return sprintf($pick([
+                    'Bei der Auslosung um den Auftritt "%s" am %s fiel der Name des Vereins als Erster aus dem Lostopf. Die Nachricht machte noch am selben Abend die Runde durchs Dorf, und mancher Nachbar klopfte an, um sich zu erkundigen, wer da wohl auftreten werde. Für den Zuschlag gab es: %s.',
+                    'Als am Vorabend der Auslosung die Fackeln im Wirtshaus noch brannten, ahnte noch niemand, dass der Verein den Zuschlag für "%s" am %s erhalten würde. Doch so geschah es - und mit dem Zuschlag kamen auch: %s.',
+                    'Der Verein wurde für "%s" am %s ausgelost. Belohnt wurde das mit: %s. Die Masken warten nun schon auf ihren Auftritt.',
+                ]), $entry['title'], $date($entry['slotAt']), $rewardText);
+            }
+
+            return sprintf($pick([
+                'Bei der Auslosung um "%s" am %s ging der Verein leer aus. Der Lostopf entschied sich für einen anderen Bewerber - diesmal war es nicht das eigene Glück, das zählte.',
+                'Die Bewerbung um "%s" am %s blieb ohne Zuschlag. Nicht jede Auslosung kann gewonnen werden, auch wenn die Masken bereitstanden.',
+                'Für "%s" am %s wurde ein anderer Verein gezogen. Man nahm es mit der gebotenen Gelassenheit - der nächste Lostopf wartet schon.',
+            ]), $entry['title'], $date($entry['slotAt']));
+        }
+
+        if ($entry['kind'] === 'season') {
+            $rankText = match ($entry['rankPosition']) {
+                1 => 'den ersten Platz',
+                2 => 'den zweiten Platz',
+                3 => 'den dritten Platz',
+                default => "Platz {$entry['rankPosition']}",
+            };
+            $bonusParts = array_filter([
+                $entry['bonusCredits'] > 0 ? $entry['bonusCredits'] . ' Kasse' : null,
+                $entry['bonusReputation'] > 0 ? $entry['bonusReputation'] . ' Ansehen' : null,
+            ]);
+            $bonusText = $bonusParts !== [] ? implode(' und ', $bonusParts) . ' Bonus' : 'keinen Bonus';
+
+            return sprintf($pick([
+                'Mit dem Verklingen des letzten Hornrufs beim Saisonfinale war es entschieden: "%s" endete für den Verein auf %s, mit %d gesammeltem Ansehen aus den Auftritten dieser Saison. Dafür gab es %s.',
+                'Die Saison "%s" ist Geschichte, eingefroren in der Endabrechnung: %s, %d Ansehen über alle Auftritte hinweg. Belohnt wurde das mit %s.',
+                'Als die Saison "%s" zu Ende ging, stand der Verein auf %s - %d Ansehen hatte man sich über die Auftritte der Saison erspielt, honoriert mit %s.',
+            ]), $entry['title'], $rankText, $entry['reputationEarned'], $bonusText);
+        }
+
+        // solo_lauf
+        $rewardParts = array_filter([
+            $entry['rewardHolz'] > 0 ? $entry['rewardHolz'] . ' Holz' : null,
+            $entry['rewardFell'] > 0 ? $entry['rewardFell'] . ' Fell' : null,
+            $entry['rewardMetall'] > 0 ? $entry['rewardMetall'] . ' Metall' : null,
+            $entry['rewardPigment'] > 0 ? $entry['rewardPigment'] . ' Pigment' : null,
+        ]);
+        $rewardText = $rewardParts !== [] ? implode(', ', $rewardParts) : 'keine Belohnung';
+
+        if ($entry['status'] === 'completed') {
+            return sprintf($pick([
+                'Allein zog man zu "%s" am %s - ohne Verein, ohne Begleitung, nur mit der eigenen Maske und dem eigenen Fell. Am Ende des Weges stand man noch aufrecht, ausgerüstet genug, um zu bestehen. Mitgebracht wurden: %s.',
+                '"%s" am %s war ein Lauf ohne Zeugen außer dem eigenen Mut. Maske und Fell hielten, was sie versprachen - bestanden, mit %s im Gepäck.',
+                '"%s" führte am %s in die Stille vor der Rauhnacht. Wer dort allein besteht, bringt mehr heim als Material: diesmal waren es %s.',
+            ]), $entry['title'], $date($entry['slotAt']), $rewardText);
+        }
+
+        return sprintf($pick([
+            'Der Versuch bei "%s" am %s blieb ohne Bestehen - als der Moment kam, reichte die eigene Ausrüstung nicht mehr aus. Ein Solo-Lauf ist eine harte Lehrmeisterin: nicht jeder erste Versuch gelingt.',
+            '"%s" am %s endete ohne Bestehen. Maske oder Fell waren zum Stichtag nicht mehr vollständig beisammen - ein Rückschlag, kein Ende.',
+            'Der Weg zu "%s" am %s wurde angetreten, aber nicht bestanden. Wer allein geht, trägt auch allein das Risiko.',
+        ]), $entry['title'], $date($entry['slotAt']));
+    }
+
     private static function clubView(PDO $pdo, array $club, string $rankName): array
     {
         $membersStmt = $pdo->prepare(
