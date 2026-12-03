@@ -36,6 +36,17 @@
         </div>
     </div>
 
+    <!-- Kleiderschrank - von überall per Header-Link erreichbar, wie Lexikon/Berichte. -->
+    <div id="kleiderschrank-overlay" class="chop-overlay hidden">
+        <div class="chop-modal bericht-modal">
+            <div class="bericht-modal-header">
+                <h2>Kleiderschrank</h2>
+                <button class="btn" id="kleiderschrank-close-btn">Schließen</button>
+            </div>
+            <div id="kleiderschrank-overlay-content"></div>
+        </div>
+    </div>
+
     <!-- Login/Registrierung -->
     <div id="login-screen">
         <h1>Perchten</h1>
@@ -54,7 +65,9 @@
         <h1>Willkommen, <span id="onboarding-username"></span></h1>
         <button class="btn lexikon-link-btn" id="onboarding-lexikon-open-btn">📖 Lexikon</button>
         <button class="btn lexikon-link-btn" id="onboarding-bericht-open-btn">📜 Berichte</button>
+        <button class="btn lexikon-link-btn" id="onboarding-kleiderschrank-open-btn">🧥 Kleiderschrank</button>
         <div id="avatar-display"></div>
+        <div id="avatar-badges"></div>
         <p class="hint" id="onboarding-hint"></p>
 
         <div class="panel" id="onboarding-quests" style="width: 100%; max-width: 360px; text-align: left;"></div>
@@ -121,6 +134,7 @@
             <div class="resource-chip credits"><span>Kasse</span><span class="value" id="res-credits">0</span></div>
             <div class="resource-chip reputation"><span>Ansehen</span><span class="value" id="res-reputation">0</span></div>
             <button class="btn lexikon-link-btn" id="main-lexikon-open-btn">📖 Lexikon</button>
+            <button class="btn lexikon-link-btn" id="main-kleiderschrank-open-btn">🧥 Kleiderschrank</button>
         </div>
 
         <div id="tab-content">

@@ -402,6 +402,15 @@
         return (list || []).some(e => (e.type || kindMap[e.equipmentTypeId]) === kind);
     }
 
+    // Schellen/Kette/Fackel haben (noch) kein eigenes Avatar-Artwork - kleine Icon-Abzeichen
+    // (wiederverwendete Shop-Emoji) sind der erste sichtbare Lohn fürs Anziehen dieser Arten.
+    function equipmentBadgeMarkup(list, kindMap) {
+        const kinds = ['schellen', 'kette', 'fackel'];
+        const present = kinds.filter(k => equipmentHasKind(list, k, kindMap));
+        if (present.length === 0) return '';
+        return `<div class="avatar-badge-row">${present.map(k => `<span class="avatar-badge" title="${k}">${SHOP_ICON_BY_KIND[k]}</span>`).join('')}</div>`;
+    }
+
     const el = id => document.getElementById(id);
 
     function showToast(message) {
@@ -556,6 +565,7 @@
             return;
         }
         render();
+        if (!el('kleiderschrank-overlay').classList.contains('hidden')) renderKleiderschrankOverlay();
     }
 
     function showLogin() {
@@ -615,12 +625,14 @@
         el('onboarding-username').textContent = state.player.username;
         const personal = state.personal;
         const kindMap = typeIdToKindMap();
+        const equippedPersonal = (personal.equipment || []).filter(e => e.isEquipped);
         el('avatar-display').innerHTML = renderAvatarWithPicker(
             'avatar-zoom-wrap',
             state.player.gender,
-            bestMaskeQuality(personal.equipment, kindMap),
-            equipmentHasKind(personal.equipment, 'fell', kindMap)
+            bestMaskeQuality(equippedPersonal, kindMap),
+            equipmentHasKind(equippedPersonal, 'fell', kindMap)
         );
+        el('avatar-badges').innerHTML = equipmentBadgeMarkup(equippedPersonal, kindMap);
         const hasGear = personal.hasMaskeAndFell;
         const soloLauf = state.soloLauf || { completed: false, pending: null, open: [] };
         const clubGateReady = hasGear && soloLauf.completed;
@@ -840,6 +852,7 @@
         let html = `
             <div class="panel" style="text-align: center;">
                 <div id="avatar-display-main">${avatarMarkup}</div>
+                ${equipmentBadgeMarkup(ownEquipment, kindMap)}
                 <div class="row-sub">Dein Auftritt als ${state.membership ? roleName(state.membership.role) : '...'}</div>
             </div>
             <div class="panel" style="${club.accentColor ? `border-color:${club.accentColor}` : ''}">
@@ -1161,6 +1174,75 @@
             </div>
         `;
         el('bericht-overlay').classList.remove('hidden');
+    }
+
+    // --- Kleiderschrank ---------------------------------------------------------------------
+
+    function renderKleiderschrankOverlay() {
+        const kindMap = typeIdToKindMap();
+        const nameByTypeId = {};
+        (state.equipmentCatalog || []).forEach(e => { nameByTypeId[e.equipmentTypeId] = e.name; });
+
+        let html;
+        if (state.role === null) {
+            // Solo: eigene player_equipment-Zeilen, gruppiert nach Art, An-/Ausziehen-Schalter je Zeile.
+            const byKind = {};
+            (state.personal.equipment || []).forEach(e => {
+                (byKind[e.type] = byKind[e.type] || []).push(e);
+            });
+            html = Object.entries(byKind).map(([kind, items]) => `
+                <div class="panel">
+                    <h3>${SHOP_ICON_BY_KIND[kind] || '📦'} ${escapeHtml(items[0].name)}</h3>
+                    ${items.map(e => `
+                        <div class="equipment-row">
+                            <div class="row-main">
+                                <span class="row-title">${qualityName(e.qualityLevel)}${e.isEquipped ? ' · angezogen' : ''}</span>
+                            </div>
+                            <button class="btn ${e.isEquipped ? 'danger' : 'primary'}" data-toggle-personal-equip="${e.id}" data-equip="${e.isEquipped ? '0' : '1'}">
+                                ${e.isEquipped ? 'Ausziehen' : 'Anziehen'}
+                            </button>
+                        </div>
+                    `).join('')}
+                </div>
+            `).join('') || '<p class="hint">Noch keine eigene Ausrüstung gebastelt.</p>';
+        } else {
+            // Verein: volle club.equipment-Liste, Selbstbedienung für unzugewiesen/eigenes, Obmann-Select zusätzlich.
+            const club = state.club;
+            const myMemberId = state.membership ? state.membership.id : null;
+            html = '<div class="panel"><h2>Vereins-Ausrüstung</h2>';
+            if ((club.equipment || []).length === 0) {
+                html += '<p class="hint">Noch keine Ausrüstung hergestellt.</p>';
+            }
+            club.equipment.forEach(eq => {
+                const assignedMember = club.members.find(m => m.id === eq.assignedMemberId);
+                const isMine = eq.assignedMemberId === myMemberId;
+                const isFree = eq.assignedMemberId === null;
+                let control = assignedMember ? `an ${escapeHtml(assignedMember.username)} vergeben` : 'nicht vergeben';
+                if (state.role === 'obmann') {
+                    let options = '<option value="">nicht vergeben</option>';
+                    club.members.forEach(m => {
+                        const sel = m.id === eq.assignedMemberId ? 'selected' : '';
+                        options += `<option value="${m.id}" ${sel}>${escapeHtml(m.username)} (${roleName(m.role)}, Lv. ${m.level})</option>`;
+                    });
+                    control = `<select data-assign-equipment="${eq.id}">${options}</select>`;
+                } else if (isFree) {
+                    control = `<button class="btn primary" data-assign-equipment-self="${eq.id}" data-member="${myMemberId}">Anziehen</button>`;
+                } else if (isMine) {
+                    control = `<button class="btn danger" data-assign-equipment-self="${eq.id}" data-member="">Ausziehen</button>`;
+                }
+                html += `
+                    <div class="equipment-row">
+                        <div class="row-main">
+                            <span class="row-title">${escapeHtml(nameByTypeId[eq.equipmentTypeId] || '?')} (${qualityName(eq.qualityLevel)})</span>
+                            <span class="row-sub">Zustand ${eq.conditionPercent}%</span>
+                        </div>
+                        ${control}
+                    </div>
+                `;
+            });
+            html += '</div>';
+        }
+        el('kleiderschrank-overlay-content').innerHTML = html;
     }
 
     async function renderCertificateToBlob() {
@@ -1488,7 +1570,9 @@
         }
     });
 
-    document.getElementById('tab-content').addEventListener('change', async (evt) => {
+    // Auf document-Ebene (nicht nur #tab-content) gebunden, damit dieselbe Zuweisungs-<select>
+    // auch innerhalb des Kleiderschrank-Overlays funktioniert (liegt außerhalb von #tab-content).
+    document.addEventListener('change', async (evt) => {
         const select = evt.target.closest('[data-assign-equipment]');
         if (select) {
             const memberId = select.value ? parseInt(select.value, 10) : null;
@@ -1557,6 +1641,44 @@
         }
         if (evt.target.closest('#bericht-share-btn')) {
             try { await shareCertificate(); } catch (e) { showToast('Teilen fehlgeschlagen'); }
+            return;
+        }
+
+        if (evt.target.closest('#main-kleiderschrank-open-btn') || evt.target.closest('#onboarding-kleiderschrank-open-btn')) {
+            renderKleiderschrankOverlay();
+            el('kleiderschrank-overlay').classList.remove('hidden');
+            return;
+        }
+        if (evt.target.closest('#kleiderschrank-close-btn') || evt.target === el('kleiderschrank-overlay')) {
+            el('kleiderschrank-overlay').classList.add('hidden');
+            return;
+        }
+        const togglePersonal = evt.target.closest('[data-toggle-personal-equip]');
+        if (togglePersonal) {
+            const equip = togglePersonal.dataset.equip === '1';
+            try {
+                await Api.post(`/personal/equipment/${equip ? 'equip' : 'unequip'}`, {
+                    playerEquipmentId: parseInt(togglePersonal.dataset.togglePersonalEquip, 10),
+                });
+                await refresh();
+                renderKleiderschrankOverlay();
+            } catch (e) {
+                showToast(e.message || 'Fehler');
+            }
+            return;
+        }
+        const selfAssign = evt.target.closest('[data-assign-equipment-self]');
+        if (selfAssign) {
+            try {
+                await Api.post('/equipment/assign', {
+                    equipmentId: parseInt(selfAssign.dataset.assignEquipmentSelf, 10),
+                    memberId: selfAssign.dataset.member ? parseInt(selfAssign.dataset.member, 10) : null,
+                });
+                await refresh();
+                renderKleiderschrankOverlay();
+            } catch (e) {
+                showToast(e.message || 'Fehler');
+            }
         }
     });
 

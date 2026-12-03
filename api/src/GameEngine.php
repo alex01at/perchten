@@ -1007,6 +1007,55 @@ final class GameEngine
 
             $pdo->prepare('INSERT INTO player_equipment (player_id, equipment_type_id, quality_level) VALUES (?, ?, 1)')
                 ->execute([$playerId, $equipmentTypeId]);
+            $newId = (int) $pdo->lastInsertId();
+
+            // Erstes Stück dieser Art automatisch anziehen - neue Spieler sehen ihr Avatar-Bild
+            // sofort, ohne manuell in den Kleiderschrank zu müssen. Weitere Duplikate derselben
+            // Art bleiben unangezogen im Schrank, bis der Spieler aktiv wechselt.
+            $alreadyEquippedStmt = $pdo->prepare(
+                'SELECT 1 FROM player_equipment WHERE player_id = ? AND equipment_type_id = ? AND is_equipped = 1'
+            );
+            $alreadyEquippedStmt->execute([$playerId, $equipmentTypeId]);
+            if ($alreadyEquippedStmt->fetch() === false) {
+                $pdo->prepare('UPDATE player_equipment SET is_equipped = 1 WHERE id = ?')->execute([$newId]);
+            }
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        return ['status' => 'ok'];
+    }
+
+    /**
+     * An-/Ausziehen persönlicher (Vor-Vereins-)Ausrüstung - rein kosmetisch (siehe Migration 024),
+     * KEINE der Eignungsprüfungen liest is_equipped. Anziehen ist implizit exklusiv je
+     * Ausrüstungsart: alle anderen eigenen Zeilen derselben equipment_type_id werden in
+     * derselben Transaktion zuerst ausgezogen (man trägt immer nur ein Stück je Art).
+     */
+    public static function setPersonalEquipped(PDO $pdo, int $playerId, int $playerEquipmentId, bool $equipped): array
+    {
+        $pdo->beginTransaction();
+
+        try {
+            $itemStmt = $pdo->prepare('SELECT * FROM player_equipment WHERE id = ? AND player_id = ? FOR UPDATE');
+            $itemStmt->execute([$playerEquipmentId, $playerId]);
+            $item = $itemStmt->fetch();
+            if ($item === false) {
+                $pdo->rollBack();
+                Response::error('Ausrüstung gehört nicht dir', 403);
+            }
+
+            if ($equipped) {
+                $pdo->prepare('UPDATE player_equipment SET is_equipped = 0 WHERE player_id = ? AND equipment_type_id = ?')
+                    ->execute([$playerId, $item['equipment_type_id']]);
+            }
+            $pdo->prepare('UPDATE player_equipment SET is_equipped = ? WHERE id = ?')
+                ->execute([$equipped ? 1 : 0, $playerEquipmentId]);
 
             $pdo->commit();
         } catch (Throwable $e) {
@@ -1026,9 +1075,13 @@ final class GameEngine
         $stmt->execute([$playerId]);
 
         foreach ($stmt->fetchAll() as $item) {
+            // Nur die aktuell angezogene Zeile je Art geht direkt an den neuen Mitglieds-Slot -
+            // unangezogene Duplikate landen unzugewiesen im Vereins-Pool, aus dem sich jedes
+            // Mitglied später per Selbstbedienung (assignEquipment()) bedienen kann.
+            $assignTo = ((bool) $item['is_equipped']) ? $memberId : null;
             $pdo->prepare(
                 'INSERT INTO club_equipment (club_id, equipment_type_id, quality_level, assigned_member_id) VALUES (?, ?, ?, ?)'
-            )->execute([$clubId, $item['equipment_type_id'], $item['quality_level'], $memberId]);
+            )->execute([$clubId, $item['equipment_type_id'], $item['quality_level'], $assignTo]);
         }
 
         $pdo->prepare('DELETE FROM player_equipment WHERE player_id = ?')->execute([$playerId]);
@@ -1321,23 +1374,53 @@ final class GameEngine
         return ['status' => 'ok'];
     }
 
-    public static function assignEquipment(PDO $pdo, int $obmannPlayerId, int $equipmentId, ?int $memberId): array
+    /**
+     * Obmann darf weiterhin frei umverteilen (unverändertes Verhalten). Ein einfaches Mitglied
+     * darf sich NUR aus unzugewiesener Ausrüstung bedienen oder eigene wieder ausziehen - kein
+     * Stehlen von Ausrüstung, die einem ANDEREN Mitglied zugewiesen ist. Keine neue Exklusivität
+     * (ein Mitglied konnte schon immer mehrere zugewiesene Stücke halten), nur die Frage WER
+     * zuweisen darf ändert sich.
+     */
+    public static function assignEquipment(PDO $pdo, int $callerPlayerId, int $equipmentId, ?int $memberId): array
     {
         $pdo->beginTransaction();
 
         try {
-            $club = self::lockOwnClub($pdo, $obmannPlayerId);
+            $obmannClub = self::findClubAsObmann($pdo, $callerPlayerId);
+            $isObmann = $obmannClub !== false;
+            $callerMembership = self::findMembership($pdo, $callerPlayerId);
+
+            if ($isObmann) {
+                $clubId = (int) $obmannClub['id'];
+            } elseif ($callerMembership !== false) {
+                $clubId = (int) $callerMembership['club_id'];
+            } else {
+                $pdo->rollBack();
+                Response::error('Kein eigener Verein', 403);
+            }
 
             $itemStmt = $pdo->prepare('SELECT * FROM club_equipment WHERE id = ? AND club_id = ? FOR UPDATE');
-            $itemStmt->execute([$equipmentId, $club['id']]);
-            if ($itemStmt->fetch() === false) {
+            $itemStmt->execute([$equipmentId, $clubId]);
+            $item = $itemStmt->fetch();
+            if ($item === false) {
                 $pdo->rollBack();
                 Response::error('Ausrüstung gehört nicht zu diesem Verein', 403);
             }
 
+            if (!$isObmann) {
+                $callerMemberId = (int) $callerMembership['id'];
+                $currentAssignee = $item['assigned_member_id'] !== null ? (int) $item['assigned_member_id'] : null;
+                $targetIsSelfOrNull = $memberId === null || $memberId === $callerMemberId;
+                $currentIsSelfOrNull = $currentAssignee === null || $currentAssignee === $callerMemberId;
+                if (!$targetIsSelfOrNull || !$currentIsSelfOrNull) {
+                    $pdo->rollBack();
+                    Response::error('Du darfst nur unzugewiesene Ausrüstung dir selbst an- oder ausziehen', 403);
+                }
+            }
+
             if ($memberId !== null) {
                 $memberStmt = $pdo->prepare('SELECT 1 FROM club_members WHERE id = ? AND club_id = ?');
-                $memberStmt->execute([$memberId, $club['id']]);
+                $memberStmt->execute([$memberId, $clubId]);
                 if ($memberStmt->fetch() === false) {
                     $pdo->rollBack();
                     Response::error('Mitglied gehört nicht zu diesem Verein', 403);
@@ -2613,7 +2696,7 @@ final class GameEngine
         $playerRow = $playerStmt->fetch();
 
         $equipmentStmt = $pdo->prepare(
-            "SELECT pe.id, pe.equipment_type_id, pe.quality_level, et.name, et.type FROM player_equipment pe
+            "SELECT pe.id, pe.equipment_type_id, pe.quality_level, pe.is_equipped, et.name, et.type FROM player_equipment pe
              JOIN equipment_types et ON et.id = pe.equipment_type_id
              WHERE pe.player_id = ?"
         );
@@ -2632,6 +2715,7 @@ final class GameEngine
                 'name' => $e['name'],
                 'type' => $e['type'],
                 'qualityLevel' => (int) $e['quality_level'],
+                'isEquipped' => (bool) $e['is_equipped'],
             ], $equipmentStmt->fetchAll()),
             'hasMaskeAndFell' => self::hasOwnMaskeAndFell($pdo, $playerId),
             'completedSoloLauf' => (bool) $playerRow['completed_solo_lauf'],

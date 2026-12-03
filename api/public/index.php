@@ -108,6 +108,18 @@ $router->post('/api/personal/craft', function (array $body) use ($pdo, $requireP
     Response::json(GameEngine::personalCraft($pdo, (int) $player['id'], $equipmentTypeId));
 });
 
+$router->post('/api/personal/equipment/equip', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $playerEquipmentId = (int) ($body['playerEquipmentId'] ?? 0);
+    Response::json(GameEngine::setPersonalEquipped($pdo, (int) $player['id'], $playerEquipmentId, true));
+});
+
+$router->post('/api/personal/equipment/unequip', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $playerEquipmentId = (int) ($body['playerEquipmentId'] ?? 0);
+    Response::json(GameEngine::setPersonalEquipped($pdo, (int) $player['id'], $playerEquipmentId, false));
+});
+
 $router->post('/api/mask/variant', function (array $body) use ($pdo, $requirePlayer) {
     $player = $requirePlayer();
     Response::json(GameEngine::setMaskVariant(

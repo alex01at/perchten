@@ -442,6 +442,9 @@ input {
 .bericht-actions { display: flex; gap: 10px; margin-top: 16px; }
 .bericht-actions .btn { flex: 1; }
 
+.avatar-badge-row { display: flex; gap: 6px; justify-content: center; margin-top: 4px; }
+.avatar-badge { font-size: 20px; }
+
 .row-main { display: flex; flex-direction: column; gap: 2px; }
 .row-title { font-weight: 600; font-size: 14px; }
 .row-sub { font-size: 12px; color: var(--text-dim); }

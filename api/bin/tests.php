@@ -75,7 +75,7 @@ function giveStarterGear(PDO $pdo, string $deviceId): void
     $playerIdStmt = $pdo->prepare('SELECT id FROM players WHERE device_id = ?');
     $playerIdStmt->execute([$deviceId]);
     $playerId = (int) $playerIdStmt->fetchColumn();
-    $pdo->prepare('INSERT INTO player_equipment (player_id, equipment_type_id, quality_level) VALUES (?, 1, 1), (?, 2, 1)')
+    $pdo->prepare('INSERT INTO player_equipment (player_id, equipment_type_id, quality_level, is_equipped) VALUES (?, 1, 1, 1), (?, 2, 1, 1)')
         ->execute([$playerId, $playerId]);
     $pdo->prepare('UPDATE players SET completed_solo_lauf = 1 WHERE id = ?')->execute([$playerId]);
 }
@@ -1706,6 +1706,125 @@ $setColorNull = apiCall('POST', '/api/club/accent-color', ['color' => null], $al
 check($setColorNull['status'] === 200, 'Farbe auf null setzen angenommen');
 $colorStmt->execute([$clubId]);
 check($colorStmt->fetchColumn() === null, 'clubs.accent_color gelöscht');
+
+// --- Test 29: Kleiderschrank - persönliche Ausrüstung an-/ausziehen ---
+
+echo "Test 29: Kleiderschrank - persönliches An-/Ausziehen\n";
+
+$wardrobePlayer = registerPlayer($createdDeviceIds, 'wardrobe');
+$pdo->prepare('UPDATE players SET holz = 500, fell = 500, metall = 500, pigment = 500, last_gather_at = UTC_TIMESTAMP() - INTERVAL 1 HOUR WHERE device_id = ?')
+    ->execute([$wardrobePlayer['deviceId']]);
+
+$craftFirst = apiCall('POST', '/api/personal/craft', ['equipmentTypeId' => 1], $wardrobePlayer['token']);
+check($craftFirst['status'] === 200, 'Erste Maske gebastelt');
+$craftSecond = apiCall('POST', '/api/personal/craft', ['equipmentTypeId' => 1], $wardrobePlayer['token']);
+check($craftSecond['status'] === 200, 'Zweite Maske gebastelt');
+
+$wardrobePlayerIdStmt = $pdo->prepare('SELECT id FROM players WHERE device_id = ?');
+$wardrobePlayerIdStmt->execute([$wardrobePlayer['deviceId']]);
+$wardrobePlayerId = (int) $wardrobePlayerIdStmt->fetchColumn();
+
+$equippedCountStmt = $pdo->prepare('SELECT COUNT(*) FROM player_equipment WHERE player_id = ? AND equipment_type_id = 1 AND is_equipped = 1');
+$equippedCountStmt->execute([$wardrobePlayerId]);
+check((int) $equippedCountStmt->fetchColumn() === 1, 'Nach dem Basteln ist genau eine Maske angezogen (die erste, automatisch)');
+
+$maskRowsStmt = $pdo->prepare('SELECT id, is_equipped FROM player_equipment WHERE player_id = ? AND equipment_type_id = 1 ORDER BY id ASC');
+$maskRowsStmt->execute([$wardrobePlayerId]);
+$maskRows = $maskRowsStmt->fetchAll(PDO::FETCH_ASSOC);
+check((int) $maskRows[0]['is_equipped'] === 1 && (int) $maskRows[1]['is_equipped'] === 0, 'Die zuerst gebastelte Maske ist angezogen, die zweite nicht');
+
+$equipSecond = apiCall('POST', '/api/personal/equipment/equip', ['playerEquipmentId' => $maskRows[1]['id']], $wardrobePlayer['token']);
+check($equipSecond['status'] === 200, 'Zweite Maske anziehen angenommen');
+$maskRowsStmt->execute([$wardrobePlayerId]);
+$maskRowsAfter = $maskRowsStmt->fetchAll(PDO::FETCH_ASSOC);
+check((int) $maskRowsAfter[0]['is_equipped'] === 0 && (int) $maskRowsAfter[1]['is_equipped'] === 1,
+    'Anziehen der zweiten Maske zieht automatisch die erste aus (Exklusivität je Art)');
+
+$unequipSecond = apiCall('POST', '/api/personal/equipment/unequip', ['playerEquipmentId' => $maskRows[1]['id']], $wardrobePlayer['token']);
+check($unequipSecond['status'] === 200, 'Ausziehen angenommen');
+$maskRowsStmt->execute([$wardrobePlayerId]);
+$maskRowsAfterUnequip = $maskRowsStmt->fetchAll(PDO::FETCH_ASSOC);
+check((int) $maskRowsAfterUnequip[0]['is_equipped'] === 0 && (int) $maskRowsAfterUnequip[1]['is_equipped'] === 0,
+    'Nach dem Ausziehen ist keine Maske dieser Art mehr angezogen (kein stilles Zurück-Anziehen der ersten)');
+
+$stateWardrobe = apiCall('GET', '/api/state', null, $wardrobePlayer['token']);
+check(isset($stateWardrobe['body']['personal']['equipment'][0]['isEquipped']), 'state() liefert isEquipped je Ausrüstungszeile');
+
+// Eigentums-Grenze: fremde player_equipment-ID an-/auszuziehen versuchen.
+$foreignEquip = apiCall('POST', '/api/personal/equipment/equip', ['playerEquipmentId' => $maskRows[0]['id']], $alex['token']);
+check($foreignEquip['status'] === 403, 'Fremde Ausrüstung anziehen abgelehnt (403)');
+
+// Gate-Regressionstest: Maske+Fell basteln, beide ausziehen, trotzdem Verein gründen können
+// (beweist, dass die Eignungsprüfung weiterhin ANY-owned ist, nicht an is_equipped gekoppelt).
+$craftFell = apiCall('POST', '/api/personal/craft', ['equipmentTypeId' => 2], $wardrobePlayer['token']);
+check($craftFell['status'] === 200, 'Fell gebastelt');
+$allWardrobeStmt = $pdo->prepare('SELECT id FROM player_equipment WHERE player_id = ?');
+$allWardrobeStmt->execute([$wardrobePlayerId]);
+foreach ($allWardrobeStmt->fetchAll(PDO::FETCH_COLUMN) as $itemId) {
+    apiCall('POST', '/api/personal/equipment/unequip', ['playerEquipmentId' => (int) $itemId], $wardrobePlayer['token']);
+}
+$foundDespiteUnequipped = apiCall('POST', '/api/club/found', ['name' => 'Kleiderschrank-Testverein ' . bin2hex(random_bytes(2))], $wardrobePlayer['token']);
+check($foundDespiteUnequipped['status'] === 403, 'Ohne bestandenen Solo-Lauf weiterhin 403 (unabhängige Prüfung)');
+$pdo->prepare('UPDATE players SET completed_solo_lauf = 1 WHERE id = ?')->execute([$wardrobePlayerId]);
+$foundDespiteUnequipped2 = apiCall('POST', '/api/club/found', ['name' => 'Kleiderschrank-Testverein ' . bin2hex(random_bytes(2))], $wardrobePlayer['token']);
+check($foundDespiteUnequipped2['status'] === 200,
+    'Vereinsgründung gelingt trotz ausgezogener Maske+Fell - Eignungsprüfung bleibt ANY-owned, nicht an is_equipped gekoppelt');
+
+// --- Test 30: Kleiderschrank - Selbstbedienung bei Vereins-Ausrüstung ---
+
+echo "Test 30: Kleiderschrank - Selbstbedienung (Mitglieder dürfen sich selbst ausrüsten)\n";
+
+$wardrobeClubIdStmt = $pdo->prepare('SELECT id FROM clubs WHERE obmann_player_id = ?');
+$wardrobeClubIdStmt->execute([$wardrobePlayerId]);
+$wardrobeClubId = (int) $wardrobeClubIdStmt->fetchColumn();
+
+$memberA = registerPlayer($createdDeviceIds, 'wardrobeA');
+giveStarterGear($pdo, $memberA['deviceId']);
+apiCall('POST', '/api/club/apply', ['clubId' => $wardrobeClubId, 'requestedRole' => 'treiber'], $memberA['token']);
+$pendingA = apiCall('GET', '/api/state', null, $wardrobePlayer['token']);
+$appIdA = $pendingA['body']['applications'][0]['id'];
+apiCall('POST', '/api/club/applications/decide', ['applicationId' => $appIdA, 'accept' => true], $wardrobePlayer['token']);
+
+$memberB = registerPlayer($createdDeviceIds, 'wardrobeB');
+giveStarterGear($pdo, $memberB['deviceId']);
+apiCall('POST', '/api/club/apply', ['clubId' => $wardrobeClubId, 'requestedRole' => 'treiber'], $memberB['token']);
+$pendingB = apiCall('GET', '/api/state', null, $wardrobePlayer['token']);
+$appIdB = $pendingB['body']['applications'][0]['id'];
+apiCall('POST', '/api/club/applications/decide', ['applicationId' => $appIdB, 'accept' => true], $wardrobePlayer['token']);
+
+$memberAStateStmt = apiCall('GET', '/api/state', null, $memberA['token']);
+$memberAMembershipId = (int) $memberAStateStmt['body']['membership']['id'];
+$memberBStateStmt = apiCall('GET', '/api/state', null, $memberB['token']);
+$memberBMembershipId = (int) $memberBStateStmt['body']['membership']['id'];
+
+// Freie (unzugewiesene) Ausrüstung im Pool anlegen.
+$pdo->prepare('INSERT INTO club_equipment (club_id, equipment_type_id, quality_level, assigned_member_id) VALUES (?, 3, 1, NULL)')
+    ->execute([$wardrobeClubId]);
+$freeItemId = (int) $pdo->lastInsertId();
+
+$claimFree = apiCall('POST', '/api/equipment/assign', ['equipmentId' => $freeItemId, 'memberId' => $memberAMembershipId], $memberA['token']);
+check($claimFree['status'] === 200, 'Mitglied A beansprucht unzugewiesene Ausrüstung erfolgreich (200)');
+
+$stealAttempt = apiCall('POST', '/api/equipment/assign', ['equipmentId' => $freeItemId, 'memberId' => $memberBMembershipId], $memberB['token']);
+check($stealAttempt['status'] === 403, 'Mitglied B darf A zugewiesene Ausrüstung nicht an sich reißen (403)');
+
+$assignedCheckStmt = $pdo->prepare('SELECT assigned_member_id FROM club_equipment WHERE id = ?');
+$assignedCheckStmt->execute([$freeItemId]);
+check((int) $assignedCheckStmt->fetchColumn() === $memberAMembershipId, 'Zuweisung bleibt bei A nach fehlgeschlagenem Diebstahlversuch');
+
+$takeOff = apiCall('POST', '/api/equipment/assign', ['equipmentId' => $freeItemId, 'memberId' => null], $memberA['token']);
+check($takeOff['status'] === 200, 'Mitglied A kann eigene Ausrüstung wieder ausziehen (200)');
+$assignedCheckStmt->execute([$freeItemId]);
+check($assignedCheckStmt->fetchColumn() === null, 'Ausrüstung ist nach dem Ausziehen wieder unzugewiesen');
+
+$obmannOverride = apiCall('POST', '/api/equipment/assign', ['equipmentId' => $freeItemId, 'memberId' => $memberBMembershipId], $wardrobePlayer['token']);
+check($obmannOverride['status'] === 200, 'Obmann kann weiterhin frei jede Ausrüstung zuweisen (unveränderte volle Umverteilungsmacht)');
+$assignedCheckStmt->execute([$freeItemId]);
+check((int) $assignedCheckStmt->fetchColumn() === $memberBMembershipId, 'Obmann-Zuweisung an B erfolgreich');
+
+$nonMemberPlayer = registerPlayer($createdDeviceIds, 'nonmember');
+$nonMemberAssign = apiCall('POST', '/api/equipment/assign', ['equipmentId' => $freeItemId, 'memberId' => null], $nonMemberPlayer['token']);
+check($nonMemberAssign['status'] === 403, 'Spieler ohne eigenen Verein kann keine Vereins-Ausrüstung zuweisen (403)');
 
 // --- Aufräumen -------------------------------------------------------------------------------
 
