@@ -16,6 +16,10 @@
     // den gespeicherten/Standard-Wert") - getrennt von state.maskTransforms, damit jeder
     // Regler-Tick nicht sofort einen Server-Request auslöst.
     let maskTransformDraft = { horn: null, facepaint: null };
+    // Jeder Slot (Hörner/Bemalung) klappt seine Regler-Feinjustierung UNABHÄNGIG auf/zu - sonst
+    // blockieren beide gleichzeitig offenen Regler-Blöcke den Blick auf den jeweils anderen Slot,
+    // sobald für beide schon eine Variante gewählt ist.
+    let maskTransformExpanded = { horn: false, facepaint: false };
     // Von renderAvatarWithPicker() gesetzt, damit updateAvatarPreview() bei jedem Regler-Tick nur
     // das Avatar-Bild neu zeichnet (nicht das ganze Panel inkl. Regler-Fokus/Drag-Zustand).
     let avatarRenderParams = null;
@@ -239,7 +243,10 @@
             const optionBtns = bySlot[slot].map(v => `
                 <button class="mask-swatch-btn${current[slot] === v.variantKey ? ' selected' : ''}" data-mask-slot="${slot}" data-mask-variant="${escapeHtml(v.variantKey)}">${escapeHtml(v.name)}</button>
             `).join('');
-            return `<div class="mask-picker-row"><span class="mask-picker-label">${MASK_SLOT_LABEL[slot]}</span>${noneBtn}${optionBtns}</div>`;
+            const adjustToggleBtn = current[slot]
+                ? `<button class="btn mask-adjust-toggle-btn" data-mask-adjust-toggle="${slot}">${maskTransformExpanded[slot] ? 'Feinjustierung ▲' : 'Feinjustierung ▼'}</button>`
+                : '';
+            return `<div class="mask-picker-row"><span class="mask-picker-label">${MASK_SLOT_LABEL[slot]}</span>${noneBtn}${optionBtns}${adjustToggleBtn}</div>`;
         };
 
         const colorRow = slot => {
@@ -255,7 +262,7 @@
         };
 
         const transformEditor = slot => {
-            if (!current[slot]) return '';
+            if (!current[slot] || !maskTransformExpanded[slot]) return '';
             const t = currentMaskTransform(slot) || MASK_TRANSFORM_DEFAULT;
             const sliders = MASK_SLIDER_FIELDS.map(f => `
                 <label class="mask-slider-row">${f.label}
@@ -289,6 +296,15 @@
         if (evt.target.closest('#mask-picker-toggle-btn')) {
             maskPanelOpen = !maskPanelOpen;
             maskTransformDraft = { horn: null, facepaint: null };
+            maskTransformExpanded = { horn: false, facepaint: false };
+            render();
+            return true;
+        }
+
+        const adjustToggleBtn = evt.target.closest('[data-mask-adjust-toggle]');
+        if (adjustToggleBtn) {
+            const slot = adjustToggleBtn.dataset.maskAdjustToggle;
+            maskTransformExpanded[slot] = !maskTransformExpanded[slot];
             render();
             return true;
         }
