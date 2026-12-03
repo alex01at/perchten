@@ -80,7 +80,11 @@
             // kalibriert, siehe Projekt-Memory).
             fell: 'img/avatar/fell_layer.png',
         },
-        weiblich: { body: 'img/avatar/basis_koerper_w.png', head: 'img/avatar/kopf_basis_w.png' },
+        // fell_layer_w.png: aus dem männlichen fell_layer.png abgeleitet (oberste 17px abgeschnitten,
+        // da die weibliche Leinwand mit 855px Höhe 17px kürzer ist als die männliche mit 872px -
+        // dadurch sitzt der Kragen an derselben relativen Stelle wie bei Kopf/Körper, per
+        // Bounding-Box-Vergleich kalibriert, siehe Projekt-Memory).
+        weiblich: { body: 'img/avatar/basis_koerper_w.png', head: 'img/avatar/kopf_basis_w.png', fell: 'img/avatar/fell_layer_w.png' },
     };
 
     // --- Maske-Baukasten (rein kosmetisch) ------------------------------------------------
