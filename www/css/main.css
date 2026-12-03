@@ -564,6 +564,44 @@ input {
     z-index: 10;
 }
 
+/* --- Hintergrundmusik-Button + Panel (siehe audio.js) --- */
+#music-toggle-btn {
+    position: fixed;
+    left: 10px;
+    bottom: calc(80px + env(safe-area-inset-bottom));
+    z-index: 55;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--bg-panel-raised);
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+}
+#music-panel {
+    position: fixed;
+    left: 10px;
+    bottom: calc(126px + env(safe-area-inset-bottom));
+    z-index: 55;
+    background: var(--bg-panel-raised);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 180px;
+}
+.music-panel-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--text);
+}
+.music-panel-row input[type="range"] { flex: 1; }
+
 /* --- Admin-Ankündigung --- */
 #announcement-banner {
     position: sticky;

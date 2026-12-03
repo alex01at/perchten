@@ -17,6 +17,20 @@
          update-check.js/docs/ANDROID.md. Läuft nur innerhalb der nativen App. -->
     <div id="update-banner" class="hidden"></div>
 
+    <!-- Hintergrundmusik - von überall per schwebendem Button erreichbar (siehe audio.js), daher
+         statisches Markup außerhalb des app.js-Render-Zyklus, unabhängig vom Login-Zustand. -->
+    <audio id="bg-music" loop preload="auto" src="audio/hintergrundmusik.mp3"></audio>
+    <button type="button" id="music-toggle-btn" aria-label="Musik-Einstellungen">🎵</button>
+    <div id="music-panel" class="hidden">
+        <label class="music-panel-row">
+            <input type="checkbox" id="music-mute-checkbox"> Stumm
+        </label>
+        <label class="music-panel-row">
+            Lautstärke
+            <input type="range" id="music-volume-slider" min="0" max="100" step="1">
+        </label>
+    </div>
+
     <!-- Lexikon - von überall per Header-Link erreichbar, daher außerhalb der einzelnen Screens. -->
     <div id="lexikon-overlay" class="chop-overlay hidden">
         <div class="chop-modal lexikon-modal">
@@ -187,6 +201,7 @@
 <script src="config.js"></script>
 <script src="js/app-version.js"></script>
 <script src="js/update-check.js"></script>
+<script src="js/audio.js"></script>
 <script src="js/api.js"></script>
 <script src="js/chop-minigame.js"></script>
 <script src="js/fell-minigame.js"></script>
