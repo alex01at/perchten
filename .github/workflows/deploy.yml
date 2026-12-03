@@ -47,6 +47,9 @@ jobs:
           # api/config/config.php und api/config/config.production.php.example existieren im
           # Staging-Ordner gar nicht erst (siehe oben) - zusätzlich hier ausschließen, falls der
           # Server-Ordner schon eine abweichende Datei an diesem Pfad hätte, die NICHT durch das
-          # Fehlen in local-dir gelöscht werden soll.
+          # Fehlen in local-dir gelöscht werden soll. update-info.json (ALPHA-ONLY APK-Update-
+          # Hinweis, siehe www/js/update-check.js) wird genauso nie eingecheckt/automatisch
+          # deployt, sondern nur von Hand per FTP gepflegt - gleicher Grund.
           exclude: |
             **/api/config/config.php
+            update-info.json

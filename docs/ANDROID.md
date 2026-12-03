@@ -26,6 +26,11 @@ export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 
 APK liegt danach unter `android/app/build/outputs/apk/debug/app-debug.apk`.
 
+**Für den APK-Update-Hinweis (siehe Abschnitt weiter unten) vor dem Build zusätzlich:**
+`android/app/build.gradle`s `versionCode` hochzählen UND denselben Wert in
+`www/js/app-version.js` (`PERCHTEN_APP_VERSION_CODE`) eintragen - sonst erkennt die neue APK
+sich selbst fälschlich als "veraltet" bzw. zeigt das Update-Banner gar nicht erst an.
+
 ## Wichtigster Stolperstein: API-Adresse
 
 Capacitor bündelt `www/` direkt in die APK - die App läuft NICHT im Browser dieses Rechners,
@@ -60,3 +65,34 @@ z.B. per USB-Kabel, Cloud-Link oder `adb install app-debug.apk` übertragen.
 
 Kein Gerät/Emulator in dieser Dev-Umgebung angeschlossen - der Build läuft durch, aber ob die
 App auf einem echten Handy tatsächlich startet und die API erreicht, ist noch nicht getestet.
+
+## APK-Update-Hinweis (ALPHA-ONLY, nicht Play-Store-konform)
+
+Da die APK `www/` zum Build-Zeitpunkt fest einbündelt (kein `server.url` in
+`capacitor.config.json`), braucht JEDE Frontend-Änderung eine neue APK. `www/js/update-check.js`
+zeigt deshalb innerhalb der App (nicht im Browser) ein kleines Banner, sobald eine neuere Version
+verfügbar ist, mit einem Link zur `.apk`-Datei - Android übernimmt Download + Installationsdialog
+selbst, genau wie beim jetzigen manuellen Sideloaden.
+
+**Bei jeder neuen Test-APK:**
+1. `versionCode` in `android/app/build.gradle` UND `PERCHTEN_APP_VERSION_CODE` in
+   `www/js/app-version.js` um 1 erhöhen, dann wie oben beschrieben bauen.
+2. Die neue `.apk`-Datei per FTP auf den Server hochladen (z.B. als
+   `perchten-latest.apk` im Dokumentenstamm der Subdomain).
+3. `update-info.json` (Vorlage: `www/update-info.json.example`) auf dem Server anlegen/
+   aktualisieren - `versionCode` muss zum neuen Build passen, `apkUrl` auf die hochgeladene Datei
+   zeigen. Wird NIE automatisch deployt (siehe Exclude in `.github/workflows/deploy.yml`), nur
+   von Hand per FTP gepflegt - gleiche Behandlung wie `api/config/config.php`.
+
+### Vor einer echten Play-Store-Veröffentlichung entfernen
+
+Google erlaubt keine In-App-Update-Mechanismen an einer eigenen APK vorbei - dieser Hinweis ist
+bewusst komplett isoliert gehalten, damit er sich vor einem Play-Store-Release leicht wieder
+entfernen lässt:
+
+1. `www/js/app-version.js` und `www/js/update-check.js` löschen.
+2. Die beiden zugehörigen `<script>`-Tags + das `#update-banner`-Markup aus `www/index.html`
+   entfernen.
+3. Den `#update-banner`-CSS-Block aus `www/css/main.css` entfernen.
+4. Den `update-info.json`-Exclude-Eintrag aus `.github/workflows/deploy.yml` wieder entfernen.
+5. `update-info.json` + die `.apk`-Datei vom Produktiv-Server löschen (FTP).
