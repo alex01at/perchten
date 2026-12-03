@@ -13,6 +13,10 @@
          Spieler sie wegklickt (merkt sich die ID in localStorage, siehe app.js). -->
     <div id="announcement-banner" class="hidden"></div>
 
+    <!-- APK-Update-Hinweis - ALPHA-ONLY, siehe "Vor Play-Store-Release entfernen" in
+         update-check.js/docs/ANDROID.md. Läuft nur innerhalb der nativen App. -->
+    <div id="update-banner" class="hidden"></div>
+
     <!-- Lexikon - von überall per Header-Link erreichbar, daher außerhalb der einzelnen Screens. -->
     <div id="lexikon-overlay" class="chop-overlay hidden">
         <div class="chop-modal lexikon-modal">
@@ -44,6 +48,17 @@
                 <button class="btn" id="kleiderschrank-close-btn">Schließen</button>
             </div>
             <div id="kleiderschrank-overlay-content"></div>
+        </div>
+    </div>
+
+    <!-- Mitglied ansehen - Klick auf eine Zeile in der Mitgliederliste im Verein-Tab. -->
+    <div id="member-view-overlay" class="chop-overlay hidden">
+        <div class="chop-modal bericht-modal">
+            <div class="bericht-modal-header">
+                <h2>Mitglied</h2>
+                <button class="btn" id="member-view-close-btn">Schließen</button>
+            </div>
+            <div id="member-view-overlay-content"></div>
         </div>
     </div>
 
@@ -170,6 +185,8 @@
      Berichte-Tab), Version gepinnt, Integrity-Hash gegen die echte Auslieferung verifiziert. -->
 <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" integrity="sha384-ZZ1pncU3bQe8y31yfZdMFdSpttDoPmOZg2wguVK9almUodir1PghgT0eY7Mrty8H" crossorigin="anonymous"></script>
 <script src="config.js"></script>
+<script src="js/app-version.js"></script>
+<script src="js/update-check.js"></script>
 <script src="js/api.js"></script>
 <script src="js/chop-minigame.js"></script>
 <script src="js/fell-minigame.js"></script>

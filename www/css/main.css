@@ -318,6 +318,7 @@ input {
 }
 .member-row:last-child, .equipment-row:last-child, .queue-row:last-child,
 .application-row:last-child, .event-row:last-child { border-bottom: none; }
+.member-row { cursor: pointer; }
 
 .season-rank-row {
     display: flex;
@@ -588,6 +589,32 @@ input {
     line-height: 1;
     cursor: pointer;
     padding: 4px 8px;
+}
+
+/* --- APK-Update-Hinweis (ALPHA-ONLY, siehe update-check.js) --- */
+#update-banner {
+    position: sticky;
+    top: 0;
+    z-index: 60;
+    background: var(--accent);
+    color: #1a1208;
+    padding: 10px 14px;
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    font-weight: 600;
+}
+#update-banner a { color: #1a1208; text-decoration: underline; }
+#update-banner-dismiss-btn {
+    background: none;
+    border: none;
+    color: #1a1208;
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 2px 6px;
 }
 
 /* --- Vereinschat --- */

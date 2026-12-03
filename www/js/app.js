@@ -20,6 +20,9 @@
     // blockieren beide gleichzeitig offenen Regler-Blöcke den Blick auf den jeweils anderen Slot,
     // sobald für beide schon eine Variante gewählt ist.
     let maskTransformExpanded = { horn: false, facepaint: false };
+    // Welches Mitglied aktuell im "Mitglied ansehen"-Overlay angezeigt wird (null = Overlay zu) -
+    // damit refresh() es beim 25s-Poll aktuell halten kann, gleiches Muster wie maskPanelOpen.
+    let viewingMemberId = null;
     // Von renderAvatarWithPicker() gesetzt, damit updateAvatarPreview() bei jedem Regler-Tick nur
     // das Avatar-Bild neu zeichnet (nicht das ganze Panel inkl. Regler-Fokus/Drag-Zustand).
     let avatarRenderParams = null;
@@ -183,17 +186,24 @@
         { field: 'scale', label: 'Größe', min: 0.5, max: 2, step: 0.05 },
     ];
 
-    /** Aktuell wirksames Transform für einen Slot - noch ungespeicherter Regler-/Farb-Entwurf hat
-        Vorrang, sonst die gespeicherte Platzierung für die GEWÄHLTE Variante dieses Slots, sonst
-        der eingebaute Standard (0/0/0/1, siehe MASK_PIVOT-Verankerung). */
-    function currentMaskTransform(slot) {
-        if (maskTransformDraft[slot]) return maskTransformDraft[slot];
-        const variantKey = slot === 'horn' ? state.player.maskHornVariant : state.player.maskFacepaintVariant;
+    /** Passende gespeicherte Platzierung für slot+variantKey aus einer beliebigen Transform-Liste,
+        sonst der eingebaute Standard (0/0/0/1, siehe MASK_PIVOT-Verankerung) - genutzt sowohl für
+        die eigene Maske (currentMaskTransform()) als auch beim Ansehen fremder Mitglieder
+        (buildMemberAvatarMarkup()), die ihre eigenen gespeicherten Transforms mitbringen. */
+    function resolveMaskTransform(transforms, slot, variantKey) {
         if (!variantKey) return null;
-        const saved = (state.maskTransforms || []).find(t => t.slot === slot && t.variantKey === variantKey);
+        const saved = (transforms || []).find(t => t.slot === slot && t.variantKey === variantKey);
         return saved
             ? { offsetX: saved.offsetX, offsetY: saved.offsetY, rotation: saved.rotation, scale: saved.scale, color: saved.color }
             : { ...MASK_TRANSFORM_DEFAULT };
+    }
+
+    /** Aktuell wirksames Transform für einen Slot - noch ungespeicherter Regler-/Farb-Entwurf hat
+        Vorrang, sonst resolveMaskTransform() mit den eigenen gespeicherten Platzierungen. */
+    function currentMaskTransform(slot) {
+        if (maskTransformDraft[slot]) return maskTransformDraft[slot];
+        const variantKey = slot === 'horn' ? state.player.maskHornVariant : state.player.maskFacepaintVariant;
+        return resolveMaskTransform(state.maskTransforms, slot, variantKey);
     }
 
     /** Baut NUR das Avatar-Bild (ohne Picker-Panel) neu und setzt es in den zuletzt gerenderten
@@ -407,6 +417,19 @@
         return base.replace('</svg>', overlay + '</svg>');
     }
 
+    /** Avatar eines FREMDEN Vereinsmitglieds (reiner Lesezugriff, kein Baukasten/Picker) - nutzt
+        dieselbe buildAvatarMarkup() wie der eigene Avatar, nur mit dem Gender/den Varianten/
+        Transforms dieses Mitglieds statt state.player/state.maskTransforms. */
+    function buildMemberAvatarMarkup(member, clubEquipment, kindMap) {
+        const own = (clubEquipment || []).filter(e => e.assignedMemberId === member.id);
+        const hornTransform = resolveMaskTransform(member.maskTransforms, 'horn', member.maskHornVariant);
+        const facepaintTransform = resolveMaskTransform(member.maskTransforms, 'facepaint', member.maskFacepaintVariant);
+        return buildAvatarMarkup(
+            member.gender, bestMaskeQuality(own, kindMap), equipmentHasKind(own, 'fell', kindMap),
+            member.maskHornVariant, member.maskFacepaintVariant, hornTransform, facepaintTransform
+        );
+    }
+
     function typeIdToKindMap() {
         const map = {};
         (state.equipmentCatalog || []).forEach(e => { map[e.equipmentTypeId] = e.kind; });
@@ -581,6 +604,7 @@
         }
         render();
         if (!el('kleiderschrank-overlay').classList.contains('hidden')) renderKleiderschrankOverlay();
+        if (!el('member-view-overlay').classList.contains('hidden')) renderMemberViewOverlay();
     }
 
     function showLogin() {
@@ -922,7 +946,7 @@
         }
         club.members.forEach(m => {
             html += `
-                <div class="member-row">
+                <div class="member-row" data-view-member="${m.id}">
                     <div class="row-main">
                         <span class="row-title">${escapeHtml(m.username)}</span>
                         <span class="row-sub">${roleName(m.role)} · Level ${m.level}</span>
@@ -1258,6 +1282,28 @@
             html += '</div>';
         }
         el('kleiderschrank-overlay-content').innerHTML = html;
+    }
+
+    // --- Mitglied ansehen --------------------------------------------------------------------
+
+    function renderMemberViewOverlay() {
+        const club = state.club;
+        const member = club && (club.members || []).find(m => m.id === viewingMemberId);
+        if (!member) return;
+
+        const kindMap = typeIdToKindMap();
+        const memberEquipment = (club.equipment || []).filter(e => e.assignedMemberId === member.id);
+        const avatarMarkup = buildMemberAvatarMarkup(member, club.equipment, kindMap);
+
+        el('member-view-overlay-content').innerHTML = `
+            <div class="panel" style="text-align: center;">
+                <div>${avatarMarkup}</div>
+                ${equipmentBadgeMarkup(memberEquipment, kindMap)}
+                <h2>${escapeHtml(member.username)}</h2>
+                <div class="row-sub">${roleName(member.role)} · Level ${member.level}</div>
+                ${statusTag(member.status)}
+            </div>
+        `;
     }
 
     async function renderCertificateToBlob() {
@@ -1668,6 +1714,20 @@
             el('kleiderschrank-overlay').classList.add('hidden');
             return;
         }
+
+        const viewMemberRow = evt.target.closest('[data-view-member]');
+        if (viewMemberRow) {
+            viewingMemberId = parseInt(viewMemberRow.dataset.viewMember, 10);
+            renderMemberViewOverlay();
+            el('member-view-overlay').classList.remove('hidden');
+            return;
+        }
+        if (evt.target.closest('#member-view-close-btn') || evt.target === el('member-view-overlay')) {
+            el('member-view-overlay').classList.add('hidden');
+            viewingMemberId = null;
+            return;
+        }
+
         const togglePersonal = evt.target.closest('[data-toggle-personal-equip]');
         if (togglePersonal) {
             const equip = togglePersonal.dataset.equip === '1';

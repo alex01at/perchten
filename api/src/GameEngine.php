@@ -2522,6 +2522,21 @@ final class GameEngine
     private const MASK_TRANSFORM_SCALE_MIN = 0.5;
     private const MASK_TRANSFORM_SCALE_MAX = 2.0;
 
+    /** Gemeinsame Zeilen-Zuordnung für player_mask_transforms, von maskTransformsForPlayer()
+        (ein Spieler) UND maskTransformsForPlayers() (mehrere Mitglieder, siehe clubView()) genutzt. */
+    private static function mapMaskTransformRow(array $t): array
+    {
+        return [
+            'slot' => $t['slot'],
+            'variantKey' => $t['variant_key'],
+            'offsetX' => (float) $t['offset_x'],
+            'offsetY' => (float) $t['offset_y'],
+            'rotation' => (float) $t['rotation'],
+            'scale' => (float) $t['scale'],
+            'color' => $t['color'],
+        ];
+    }
+
     /** Eigene gespeicherte Platzierungen (alle slot/variant_key-Kombinationen, die der Spieler
         schon einmal verschoben/gedreht/skaliert hat) - Teil von state(), damit der Client beim
         Laden sofort weiß, wie er jede Variante zeichnen muss, ohne Zusatz-Request. */
@@ -2530,15 +2545,28 @@ final class GameEngine
         $stmt = $pdo->prepare('SELECT * FROM player_mask_transforms WHERE player_id = ?');
         $stmt->execute([$playerId]);
 
-        return array_map(fn ($t) => [
-            'slot' => $t['slot'],
-            'variantKey' => $t['variant_key'],
-            'offsetX' => (float) $t['offset_x'],
-            'offsetY' => (float) $t['offset_y'],
-            'rotation' => (float) $t['rotation'],
-            'scale' => (float) $t['scale'],
-            'color' => $t['color'],
-        ], $stmt->fetchAll());
+        return array_map(fn ($t) => self::mapMaskTransformRow($t), $stmt->fetchAll());
+    }
+
+    /** Gleiche Platzierungen wie maskTransformsForPlayer(), aber für mehrere Spieler auf einmal
+        (ein IN(...)-Query statt einem Query pro Vereinsmitglied) - gruppiert nach player_id,
+        damit clubView() jedem Mitglied direkt sein eigenes Array zuordnen kann. */
+    private static function maskTransformsForPlayers(PDO $pdo, array $playerIds): array
+    {
+        if ($playerIds === []) {
+            return [];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($playerIds), '?'));
+        $stmt = $pdo->prepare("SELECT * FROM player_mask_transforms WHERE player_id IN ({$placeholders})");
+        $stmt->execute($playerIds);
+
+        $byPlayer = [];
+        foreach ($stmt->fetchAll() as $t) {
+            $byPlayer[(int) $t['player_id']][] = self::mapMaskTransformRow($t);
+        }
+
+        return $byPlayer;
     }
 
     /**
@@ -2928,11 +2956,14 @@ final class GameEngine
     private static function clubView(PDO $pdo, array $club, string $rankName): array
     {
         $membersStmt = $pdo->prepare(
-            'SELECT cm.*, p.username FROM club_members cm
+            'SELECT cm.*, p.username, p.gender, p.mask_horn_variant, p.mask_facepaint_variant
+             FROM club_members cm
              JOIN players p ON p.id = cm.player_id
              WHERE cm.club_id = ? ORDER BY cm.joined_at ASC'
         );
         $membersStmt->execute([$club['id']]);
+        $members = $membersStmt->fetchAll();
+        $maskTransformsByPlayer = self::maskTransformsForPlayers($pdo, array_map(fn ($m) => (int) $m['player_id'], $members));
 
         $equipmentStmt = $pdo->prepare('SELECT * FROM club_equipment WHERE club_id = ? ORDER BY created_at ASC');
         $equipmentStmt->execute([$club['id']]);
@@ -2977,7 +3008,11 @@ final class GameEngine
                 'role' => $m['role'],
                 'level' => (int) $m['level'],
                 'status' => $m['status'],
-            ], $membersStmt->fetchAll()),
+                'gender' => $m['gender'],
+                'maskHornVariant' => $m['mask_horn_variant'],
+                'maskFacepaintVariant' => $m['mask_facepaint_variant'],
+                'maskTransforms' => $maskTransformsByPlayer[(int) $m['player_id']] ?? [],
+            ], $members),
             'equipment' => array_map(fn ($e) => [
                 'id' => (int) $e['id'],
                 'equipmentTypeId' => (int) $e['equipment_type_id'],
