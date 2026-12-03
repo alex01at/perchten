@@ -98,7 +98,11 @@ input {
 }
 
 #avatar-display { margin: 4px 0 10px 0; }
-#avatar-display svg, #avatar-display-main svg { width: 110px; height: auto; }
+/* :not(.avatar-mask-overlay) - sonst trifft diese für die alte Silhouetten-SVG gedachte Regel
+   auch das neue, verschachtelte Masken-Overlay-SVG (selbe Tag-Auswahl, jeder Tiefe) und zwingt
+   es auf eine andere Seitenverhältnis-Breite als die Bild-Ebenen daneben - dadurch sitzt die
+   Maske sichtbar versetzt statt direkt über dem Kopf. */
+#avatar-display svg:not(.avatar-mask-overlay), #avatar-display-main svg:not(.avatar-mask-overlay) { width: 110px; height: auto; }
 .avatar-head { fill: var(--skin); }
 .avatar-hair { fill: var(--accent-dim); }
 .avatar-body, .avatar-legs { fill: var(--bg-panel-raised); stroke: var(--border); stroke-width: 2; }

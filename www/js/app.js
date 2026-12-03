@@ -151,7 +151,7 @@
         const hornSvg = (hornVariant && MASK_VARIANT_ART.horn[hornVariant]) || '';
         if (!facepaintSvg && !hornSvg) return '';
         const facepaintColor = (facepaintTransform && facepaintTransform.color) || MASK_FACEPAINT_DEFAULT_COLOR;
-        return `<svg class="avatar-real-layer avatar-mask-overlay" viewBox="0 0 550 872">
+        return `<svg class="avatar-real-layer avatar-mask-overlay" viewBox="0 0 550 872" width="100%" height="100%" preserveAspectRatio="xMidYMid meet">
             <g transform="translate(${anchor.tx},${anchor.ty}) scale(${anchor.s})">
                 ${MASK_BASE_SVG}
                 ${maskOverlayGroup(facepaintSvg, MASK_PIVOT.facepaint, facepaintTransform, facepaintColor)}
