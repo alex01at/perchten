@@ -113,15 +113,14 @@
     const MASK_PIVOT = { horn: { x: 277, y: 60 }, facepaint: { x: 277, y: 135 } };
     const MASK_TRANSFORM_DEFAULT = { offsetX: 0, offsetY: 0, rotation: 0, scale: 1, color: null };
 
-    // Einfache gezeichnete Masken-Grundform (Holzmaske mit zwei Augenlöchern) - wird IMMER
+    // Masken-Grundform als echtes Bild (statt gezeichneter Platzhalter-Form) - wird IMMER
     // gezeichnet, sobald mindestens eine Baukasten-Variante gewählt ist (also sobald NICHT mehr
-    // der fotografische Legacy-Look gilt). Ohne das sähe man beim Zusammenstellen nur das nackte
-    // Gesicht mit ein paar Hörnern/Farbklecksen daneben statt einer erkennbaren Maske.
-    const MASK_BASE_SVG = `
-        <path class="avatar-mask-base-path" d="M207,20 Q277,0 347,20 Q368,75 347,145 Q277,185 207,145 Q186,75 207,20 Z"/>
-        <ellipse class="avatar-mask-base-eye" cx="243" cy="92" rx="13" ry="9"/>
-        <ellipse class="avatar-mask-base-eye" cx="311" cy="92" rx="13" ry="9"/>
-    `;
+    // der fotografische Legacy-Look gilt). Bereits auf der 550x872-Leinwand ausgerichtet (gleiche
+    // Methode wie die echten Kopf-/Körper-Ebenen: Inhalts-Bounding-Box per Skript ermittelt und
+    // an dieselbe Position wie maerzen_loavn.png gesetzt). Bringt eigene Haare/Hörner mit - die
+    // separat wählbaren Hörner-/Bemalungs-Varianten darunter werden bewusst trotzdem weiter oben
+    // gezeichnet (auf Wunsch so entschieden, auch wenn das zu doppelten Hörnern führen kann).
+    const MASK_BASE_IMAGE = 'img/avatar/maske_eigenbau_basis.png';
 
     // Farbauswahl für die Bemalung (nur Bemalung - Hörner bleiben in fester Holzfarbe).
     const MASK_FACEPAINT_DEFAULT_COLOR = '#e2792a';
@@ -153,7 +152,7 @@
         const facepaintColor = (facepaintTransform && facepaintTransform.color) || MASK_FACEPAINT_DEFAULT_COLOR;
         return `<svg class="avatar-real-layer avatar-mask-overlay" viewBox="0 0 550 872" width="100%" height="100%" preserveAspectRatio="xMidYMid meet">
             <g transform="translate(${anchor.tx},${anchor.ty}) scale(${anchor.s})">
-                ${MASK_BASE_SVG}
+                <image href="${MASK_BASE_IMAGE}" x="0" y="0" width="550" height="872"/>
                 ${maskOverlayGroup(facepaintSvg, MASK_PIVOT.facepaint, facepaintTransform, facepaintColor)}
                 ${maskOverlayGroup(hornSvg, MASK_PIVOT.horn, hornTransform)}
             </g>

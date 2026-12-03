@@ -131,8 +131,6 @@ input {
    maskOverlayGroup() in app.js), damit sie je Spieler wählbar ist. Eine Klassenregel mit fill
    würde das ererbte inline-style sonst überstimmen (höhere Spezifität als Vererbung). */
 .avatar-mask-facepaint-path { opacity: 0.85; }
-.avatar-mask-base-path { fill: #7a4f22; stroke: #4a3826; stroke-width: 3; opacity: 0.95; }
-.avatar-mask-base-eye { fill: #1a1208; }
 
 .avatar-zoom-wrap { margin: 0 auto; }
 /* Beim Feinjustieren (Regler-Panel offen) zoomt die Vorschau auf den Kopf, statt den ganzen
