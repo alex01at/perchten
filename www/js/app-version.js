@@ -3,4 +3,4 @@
 // android/app/build.gradle's versionCode setzen (gleiches manuelle Vorgehen wie der bestehende
 // config.js-Tausch vor dem Build) - die APK friert www/ zum Build-Zeitpunkt ein, dieser Wert
 // spiegelt danach zuverlässig "mit welchem Stand wurde DIESE APK gebaut".
-window.PERCHTEN_APP_VERSION_CODE = 1;
+window.PERCHTEN_APP_VERSION_CODE = 2;
