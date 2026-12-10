@@ -163,6 +163,33 @@ final class GameEngine
         return $club;
     }
 
+    /**
+     * Sperrt den eigenen Verein FOR UPDATE und lehnt ab, wenn der Spieler weder Obmann noch
+     * Kassier ist - für die Aktionen, die laut Scope auch der Kassier ausführen darf
+     * (Bewerbungen, Ausrüstung/Inventar). Andere Admin-Aktionen (Banner, Training, Events,
+     * Verbrauchsgüter) bleiben bei lockOwnClub() (obmann-only).
+     */
+    private static function lockOwnClubAsAdmin(PDO $pdo, int $playerId): array
+    {
+        $clubId = self::findPlayerClubId($pdo, $playerId);
+        if ($clubId === null) {
+            Response::error('Kein eigener Verein', 403);
+        }
+
+        $stmt = $pdo->prepare('SELECT * FROM clubs WHERE id = ? FOR UPDATE');
+        $stmt->execute([$clubId]);
+        $club = $stmt->fetch();
+
+        if ((int) $club['obmann_player_id'] !== $playerId) {
+            $membership = self::findMembership($pdo, $playerId);
+            if ($membership === false || $membership['permission'] !== 'kassier') {
+                Response::error('Keine Berechtigung', 403);
+            }
+        }
+
+        return $club;
+    }
+
     // --- Ressourcen-Tick + fällige Warteschlangen -------------------------
 
     /**
@@ -1169,15 +1196,24 @@ final class GameEngine
     }
 
     /**
-     * Der Obmann sieht offene Bewerbungen für den eigenen Verein, inkl. der ECHTEN, selbst
-     * gebastelten Maske des Bewerbers (aus player_equipment, nicht vom Client behauptet - sonst
-     * könnte sich jeder eine bessere Maske ausdenken als er tatsächlich besitzt).
+     * Obmann ODER Kassier sieht offene Bewerbungen für den eigenen Verein, inkl. der ECHTEN,
+     * selbst gebastelten Maske des Bewerbers (aus player_equipment, nicht vom Client behauptet -
+     * sonst könnte sich jeder eine bessere Maske ausdenken als er tatsächlich besitzt).
      */
-    public static function listApplications(PDO $pdo, int $obmannPlayerId): array
+    public static function listApplications(PDO $pdo, int $callerPlayerId): array
     {
-        $club = self::findClubAsObmann($pdo, $obmannPlayerId);
-        if ($club === false) {
+        $clubId = self::findPlayerClubId($pdo, $callerPlayerId);
+        if ($clubId === null) {
             Response::error('Kein eigener Verein', 403);
+        }
+        $clubStmt = $pdo->prepare('SELECT * FROM clubs WHERE id = ?');
+        $clubStmt->execute([$clubId]);
+        $club = $clubStmt->fetch();
+        if ((int) $club['obmann_player_id'] !== $callerPlayerId) {
+            $membership = self::findMembership($pdo, $callerPlayerId);
+            if ($membership === false || $membership['permission'] !== 'kassier') {
+                Response::error('Keine Berechtigung', 403);
+            }
         }
 
         $stmt = $pdo->prepare(
@@ -1202,12 +1238,12 @@ final class GameEngine
         ], $stmt->fetchAll())];
     }
 
-    public static function decideApplication(PDO $pdo, int $obmannPlayerId, int $applicationId, bool $accept): array
+    public static function decideApplication(PDO $pdo, int $callerPlayerId, int $applicationId, bool $accept): array
     {
         $pdo->beginTransaction();
 
         try {
-            $club = self::lockOwnClub($pdo, $obmannPlayerId);
+            $club = self::lockOwnClubAsAdmin($pdo, $callerPlayerId);
 
             $appStmt = $pdo->prepare("SELECT * FROM applications WHERE id = ? AND club_id = ? AND status = 'pending' FOR UPDATE");
             $appStmt->execute([$applicationId, $club['id']]);
@@ -1257,9 +1293,37 @@ final class GameEngine
         return ['status' => $accept ? 'accepted' : 'rejected'];
     }
 
+    /**
+     * Ernennt/entzieht die Kassier-Berechtigung. Bewusst nur der Obmann selbst darf das - sonst
+     * könnte sich ein Kassier (oder ein von ihm ernannter zweiter Kassier) eigenmächtig weitere
+     * Kassiere ernennen. lockOwnClub() (nicht lockOwnClubAsAdmin()) ist hier also richtig.
+     */
+    public static function setMemberPermission(PDO $pdo, int $obmannPlayerId, int $memberId, string $permission): array
+    {
+        if (!in_array($permission, ['mitglied', 'kassier'], true)) {
+            Response::error('Ungültige Berechtigung', 422);
+        }
+
+        $club = self::lockOwnClub($pdo, $obmannPlayerId);
+
+        $memberStmt = $pdo->prepare('SELECT player_id FROM club_members WHERE id = ? AND club_id = ?');
+        $memberStmt->execute([$memberId, $club['id']]);
+        $member = $memberStmt->fetch();
+        if ($member === false) {
+            Response::error('Mitglied gehört nicht zu diesem Verein', 403);
+        }
+        if ((int) $member['player_id'] === $obmannPlayerId) {
+            Response::error('Der Obmann braucht keine Kassier-Berechtigung', 422);
+        }
+
+        $pdo->prepare('UPDATE club_members SET permission = ? WHERE id = ?')->execute([$permission, $memberId]);
+
+        return ['status' => 'ok', 'permission' => $permission];
+    }
+
     // --- Werkstatt ---------------------------------------------------------
 
-    public static function queueWorkshopItem(PDO $pdo, int $obmannPlayerId, int $equipmentTypeId, int $qualityLevel, int $quantity): array
+    public static function queueWorkshopItem(PDO $pdo, int $callerPlayerId, int $equipmentTypeId, int $qualityLevel, int $quantity): array
     {
         if ($quantity < 1 || $quantity > 20) {
             Response::error('Ungültige Stückzahl', 422);
@@ -1268,7 +1332,7 @@ final class GameEngine
         $pdo->beginTransaction();
 
         try {
-            $club = self::lockOwnClub($pdo, $obmannPlayerId);
+            $club = self::lockOwnClubAsAdmin($pdo, $callerPlayerId);
             $club = self::advanceClub($pdo, $club);
 
             $levelStmt = $pdo->prepare('SELECT * FROM equipment_levels WHERE equipment_type_id = ? AND quality_level = ?');
@@ -1333,7 +1397,7 @@ final class GameEngine
      * NICHT, sie bleibt die günstigere/langsamere Alternative (siehe Migration 021-Kommentar:
      * Qualität 3 kostet bewusst mehr als ein einzelner Tier-3-Event-Sieg).
      */
-    public static function buyClubEquipmentWithCredits(PDO $pdo, int $obmannPlayerId, int $equipmentTypeId, int $qualityLevel): array
+    public static function buyClubEquipmentWithCredits(PDO $pdo, int $callerPlayerId, int $equipmentTypeId, int $qualityLevel): array
     {
         if ($qualityLevel < 1 || $qualityLevel > 3) {
             Response::error('Ungültige Qualitätsstufe', 422);
@@ -1342,7 +1406,7 @@ final class GameEngine
         $pdo->beginTransaction();
 
         try {
-            $club = self::lockOwnClub($pdo, $obmannPlayerId);
+            $club = self::lockOwnClubAsAdmin($pdo, $callerPlayerId);
             $club = self::advanceClub($pdo, $club);
 
             $levelStmt = $pdo->prepare('SELECT * FROM equipment_levels WHERE equipment_type_id = ? AND quality_level = ?');
@@ -1375,10 +1439,11 @@ final class GameEngine
     }
 
     /**
-     * Obmann darf weiterhin frei umverteilen (unverändertes Verhalten). Ein einfaches Mitglied
-     * darf sich NUR aus unzugewiesener Ausrüstung bedienen oder eigene wieder ausziehen - kein
-     * Stehlen von Ausrüstung, die einem ANDEREN Mitglied zugewiesen ist. Keine neue Exklusivität
-     * (ein Mitglied konnte schon immer mehrere zugewiesene Stücke halten), nur die Frage WER
+     * Obmann UND Kassier dürfen weiterhin frei umverteilen (unverändertes Verhalten,
+     * Kassier-Rechte siehe lockOwnClubAsAdmin()). Ein einfaches Mitglied darf sich NUR aus
+     * unzugewiesener Ausrüstung bedienen oder eigene wieder ausziehen - kein Stehlen von
+     * Ausrüstung, die einem ANDEREN Mitglied zugewiesen ist. Keine neue Exklusivität (ein
+     * Mitglied konnte schon immer mehrere zugewiesene Stücke halten), nur die Frage WER
      * zuweisen darf ändert sich.
      */
     public static function assignEquipment(PDO $pdo, int $callerPlayerId, int $equipmentId, ?int $memberId): array
@@ -1389,6 +1454,8 @@ final class GameEngine
             $obmannClub = self::findClubAsObmann($pdo, $callerPlayerId);
             $isObmann = $obmannClub !== false;
             $callerMembership = self::findMembership($pdo, $callerPlayerId);
+            $isKassier = $callerMembership !== false && $callerMembership['permission'] === 'kassier';
+            $isAdmin = $isObmann || $isKassier;
 
             if ($isObmann) {
                 $clubId = (int) $obmannClub['id'];
@@ -1407,7 +1474,7 @@ final class GameEngine
                 Response::error('Ausrüstung gehört nicht zu diesem Verein', 403);
             }
 
-            if (!$isObmann) {
+            if (!$isAdmin) {
                 $callerMemberId = (int) $callerMembership['id'];
                 $currentAssignee = $item['assigned_member_id'] !== null ? (int) $item['assigned_member_id'] : null;
                 $targetIsSelfOrNull = $memberId === null || $memberId === $callerMemberId;
@@ -1962,6 +2029,49 @@ final class GameEngine
                 'name' => $r['name'],
                 'reputation' => (int) $r['rep'],
             ], $leaderboard, array_keys($leaderboard))),
+            'ownRank' => $ownRank,
+        ];
+    }
+
+    /**
+     * Dauerhafte Gesamt-Rangliste aller Vereine nach Lifetime-Reputation (clubs.reputation),
+     * zusätzlich zur laufenden Saison-Rangliste (currentSeasonOverview(), die auf
+     * Saison-Event-Ergebnissen basiert). Top 20 statt Top 10 - die Liste ändert sich seltener
+     * als die laufende Saison, ein etwas großzügigerer Ausschnitt ist daher gerechtfertigt.
+     */
+    private static function allClubsRanking(PDO $pdo, int $ownClubId): array
+    {
+        $rankStmt = $pdo->query(
+            'SELECT id AS club_id, name, reputation FROM clubs ORDER BY reputation DESC, id ASC LIMIT 20'
+        );
+        $ranking = $rankStmt->fetchAll();
+
+        $ownRank = null;
+        foreach ($ranking as $i => $row) {
+            if ((int) $row['club_id'] === $ownClubId) {
+                $ownRank = $i + 1;
+                break;
+            }
+        }
+
+        if ($ownRank === null) {
+            $ownRepStmt = $pdo->prepare('SELECT reputation FROM clubs WHERE id = ?');
+            $ownRepStmt->execute([$ownClubId]);
+            $ownReputation = $ownRepStmt->fetchColumn();
+            if ($ownReputation !== false) {
+                $countStmt = $pdo->prepare('SELECT COUNT(*) FROM clubs WHERE reputation > ?');
+                $countStmt->execute([(int) $ownReputation]);
+                $ownRank = (int) $countStmt->fetchColumn() + 1;
+            }
+        }
+
+        return [
+            'ranking' => array_values(array_map(fn ($r, $i) => [
+                'rank' => $i + 1,
+                'clubId' => (int) $r['club_id'],
+                'name' => $r['name'],
+                'reputation' => (int) $r['reputation'],
+            ], $ranking, array_keys($ranking))),
             'ownRank' => $ownRank,
         ];
     }
@@ -2684,12 +2794,14 @@ final class GameEngine
             $result['role'] = 'obmann';
             $result['club'] = self::clubView($pdo, $club, $rankName);
             $result['season'] = self::currentSeasonOverview($pdo, (int) $club['id']);
+            $result['clubRanking'] = self::allClubsRanking($pdo, (int) $club['id']);
             $result['quests'] = self::dailyQuestsOverview($pdo, $playerId, true);
             $result['lexikon'] = self::lexikonOverview($lexikonTiers, (int) $club['reputation']);
             $result['applications'] = self::listApplications($pdo, $playerId)['applications'];
             $result['membership'] = $ownMembership !== false ? [
                 'id' => (int) $ownMembership['id'],
                 'role' => $ownMembership['role'],
+                'permission' => $ownMembership['permission'],
                 'level' => (int) $ownMembership['level'],
                 'status' => $ownMembership['status'],
             ] : null;
@@ -2708,13 +2820,18 @@ final class GameEngine
             $result['membership'] = [
                 'id' => (int) $membership['id'],
                 'role' => $membership['role'],
+                'permission' => $membership['permission'],
                 'level' => (int) $membership['level'],
                 'status' => $membership['status'],
             ];
             $result['club'] = self::clubView($pdo, $club, $rankName);
             $result['season'] = self::currentSeasonOverview($pdo, (int) $club['id']);
+            $result['clubRanking'] = self::allClubsRanking($pdo, (int) $club['id']);
             $result['quests'] = self::dailyQuestsOverview($pdo, $playerId, true);
             $result['lexikon'] = self::lexikonOverview($lexikonTiers, (int) $club['reputation']);
+            if ($membership['permission'] === 'kassier') {
+                $result['applications'] = self::listApplications($pdo, $playerId)['applications'];
+            }
 
             return $result;
         }
@@ -3006,6 +3123,7 @@ final class GameEngine
                 'id' => (int) $m['id'],
                 'username' => $m['username'],
                 'role' => $m['role'],
+                'permission' => $m['permission'],
                 'level' => (int) $m['level'],
                 'status' => $m['status'],
                 'gender' => $m['gender'],

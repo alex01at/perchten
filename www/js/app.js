@@ -505,6 +505,12 @@
         }[role] || role;
     }
 
+    // Obmann ODER Kassier - für die Aktionen, die laut Scope auch der Kassier ausführen darf
+    // (Bewerbungen, Ausrüstung/Inventar). Siehe GameEngine::lockOwnClubAsAdmin() im Backend.
+    function isClubAdmin() {
+        return state.role === 'obmann' || (state.membership && state.membership.permission === 'kassier');
+    }
+
     function formatCountdown(epochSeconds) {
         const diff = epochSeconds - Math.floor(Date.now() / 1000);
         if (diff <= 0) return 'fertig';
@@ -541,6 +547,33 @@
                 <h2>${escapeHtml(season.name)}</h2>
                 <div class="row-sub">${finaleText}</div>
                 ${rows || '<p class="hint">Noch kein Verein hat in dieser Saison ein Event gewonnen.</p>'}
+                ${ownRankNote}
+            </div>
+        `;
+    }
+
+    // Dauerhafte Gesamt-Rangliste (clubs.reputation, Lifetime) - eigene Darstellung neben der
+    // laufenden Saison-Top-10 (seasonSectionMarkup), gleiche Zeilenstruktur/Styles.
+    function clubRankingSectionMarkup(clubRanking, ownClubId) {
+        if (!clubRanking) return '';
+
+        const rows = clubRanking.ranking.map(r => `
+            <div class="season-rank-row${r.clubId === ownClubId ? ' own-club' : ''}">
+                <span class="season-rank-position">${r.rank}.</span>
+                <span class="season-rank-name">${escapeHtml(r.name)}</span>
+                <span class="season-rank-rep">${r.reputation} Ansehen</span>
+            </div>
+        `).join('');
+
+        const ownRankNote = clubRanking.ownRank !== null && clubRanking.ownRank > clubRanking.ranking.length
+            ? `<p class="hint">Dein Verein liegt auf Platz ${clubRanking.ownRank}.</p>`
+            : '';
+
+        return `
+            <div class="panel season-panel">
+                <h2>Gesamt-Rangliste</h2>
+                <div class="row-sub">Alle Vereine nach Ansehen (gesamte Vereinsgeschichte)</div>
+                ${rows || '<p class="hint">Noch keine Vereine mit Ansehen.</p>'}
                 ${ownRankNote}
             </div>
         `;
@@ -651,7 +684,7 @@
         el('res-reputation').textContent = club.reputation;
 
         const badge = el('badge-verein');
-        if (state.role === 'obmann' && state.applications && state.applications.length > 0) {
+        if (isClubAdmin() && state.applications && state.applications.length > 0) {
             badge.textContent = state.applications.length;
             badge.classList.remove('hidden');
         } else {
@@ -921,8 +954,9 @@
 
         html += questsSectionMarkup(state.quests);
         html += seasonSectionMarkup(state.season, club.id);
+        html += clubRankingSectionMarkup(state.clubRanking, club.id);
 
-        if (state.role === 'obmann' && state.applications && state.applications.length > 0) {
+        if (isClubAdmin() && state.applications && state.applications.length > 0) {
             html += '<div class="panel"><h2>Offene Bewerbungen</h2>';
             state.applications.forEach(a => {
                 const preview = a.previewEquipmentName
@@ -948,14 +982,22 @@
         if (club.members.length === 0) {
             html += '<p class="hint">Noch keine Mitglieder.</p>';
         }
+        const ownMemberId = state.membership ? state.membership.id : null;
         club.members.forEach(m => {
+            const kassierBadge = m.permission === 'kassier' ? '<span class="kassier-badge">Kassier</span>' : '';
+            const canToggleKassier = state.role === 'obmann' && m.id !== ownMemberId;
             html += `
                 <div class="member-row" data-view-member="${m.id}">
                     <div class="row-main">
-                        <span class="row-title">${escapeHtml(m.username)}</span>
+                        <span class="row-title">${escapeHtml(m.username)} ${kassierBadge}</span>
                         <span class="row-sub">${roleName(m.role)} · Level ${m.level}</span>
                     </div>
                     ${statusTag(m.status)}
+                    ${canToggleKassier ? `
+                        <button class="btn" data-set-permission="${m.id}" data-permission="${m.permission === 'kassier' ? 'mitglied' : 'kassier'}">
+                            ${m.permission === 'kassier' ? 'Kassier entfernen' : 'Zum Kassier machen'}
+                        </button>
+                    ` : ''}
                 </div>
             `;
         });
@@ -1004,7 +1046,7 @@
             </div>
         `;
 
-        if (state.role === 'obmann') {
+        if (isClubAdmin()) {
             html += '<div class="panel"><h2>Werkstatt - Ausrüstung herstellen</h2><div class="craft-grid">';
             Object.entries(byType).forEach(([typeId, info]) => {
                 html += `<div class="craft-card"><div class="row-title">${escapeHtml(info.name)}</div>`;
@@ -1026,7 +1068,9 @@
                 html += '</div>';
             });
             html += '</div></div>';
+        }
 
+        if (state.role === 'obmann') {
             html += '<div class="panel"><h2>Verbrauchsgegenstände</h2>';
             (state.consumableCatalog || []).forEach(item => {
                 const owned = (club.inventory || {})[item.itemKey] || 0;
@@ -1041,7 +1085,9 @@
                 html += '<button class="btn primary" id="use-eilauftrag-btn" style="width: 100%; margin-top: 8px;">Eilauftrag einsetzen</button>';
             }
             html += '</div>';
+        }
 
+        if (isClubAdmin()) {
             if (club.workshopQueue.length > 0) {
                 html += '<div class="panel"><h2>In Arbeit</h2>';
                 club.workshopQueue.forEach(w => {
@@ -1066,7 +1112,7 @@
             const typeInfo = byType[eq.equipmentTypeId];
             const assignedMember = club.members.find(m => m.id === eq.assignedMemberId);
             let assignControl = assignedMember ? `an ${escapeHtml(assignedMember.username)} vergeben` : 'nicht vergeben';
-            if (state.role === 'obmann') {
+            if (isClubAdmin()) {
                 let options = '<option value="">nicht vergeben</option>';
                 club.members.forEach(m => {
                     const sel = m.id === eq.assignedMemberId ? 'selected' : '';
@@ -1261,7 +1307,7 @@
                 const isMine = eq.assignedMemberId === myMemberId;
                 const isFree = eq.assignedMemberId === null;
                 let control = assignedMember ? `an ${escapeHtml(assignedMember.username)} vergeben` : 'nicht vergeben';
-                if (state.role === 'obmann') {
+                if (isClubAdmin()) {
                     let options = '<option value="">nicht vergeben</option>';
                     club.members.forEach(m => {
                         const sel = m.id === eq.assignedMemberId ? 'selected' : '';
@@ -1303,7 +1349,7 @@
             <div class="panel" style="text-align: center;">
                 <div>${avatarMarkup}</div>
                 ${equipmentBadgeMarkup(memberEquipment, kindMap)}
-                <h2>${escapeHtml(member.username)}</h2>
+                <h2>${escapeHtml(member.username)} ${member.permission === 'kassier' ? '<span class="kassier-badge">Kassier</span>' : ''}</h2>
                 <div class="row-sub">${roleName(member.role)} · Level ${member.level}</div>
                 ${statusTag(member.status)}
             </div>
@@ -1716,6 +1762,20 @@
         }
         if (evt.target.closest('#kleiderschrank-close-btn') || evt.target === el('kleiderschrank-overlay')) {
             el('kleiderschrank-overlay').classList.add('hidden');
+            return;
+        }
+
+        const permissionBtn = evt.target.closest('[data-set-permission]');
+        if (permissionBtn) {
+            try {
+                await Api.post('/club/member-permission', {
+                    memberId: parseInt(permissionBtn.dataset.setPermission, 10),
+                    permission: permissionBtn.dataset.permission,
+                });
+                await refresh();
+            } catch (e) {
+                showToast(e.message || 'Fehler');
+            }
             return;
         }
 

@@ -150,6 +150,13 @@ $router->post('/api/club/applications/decide', function (array $body) use ($pdo,
     Response::json(GameEngine::decideApplication($pdo, (int) $player['id'], $applicationId, $accept));
 });
 
+$router->post('/api/club/member-permission', function (array $body) use ($pdo, $requirePlayer) {
+    $player = $requirePlayer();
+    $memberId = (int) ($body['memberId'] ?? 0);
+    $permission = (string) ($body['permission'] ?? '');
+    Response::json(GameEngine::setMemberPermission($pdo, (int) $player['id'], $memberId, $permission));
+});
+
 $router->post('/api/workshop/queue', function (array $body) use ($pdo, $requirePlayer) {
     $player = $requirePlayer();
     $equipmentTypeId = (int) ($body['equipmentTypeId'] ?? 0);

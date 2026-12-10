@@ -459,6 +459,15 @@ input {
 .status-tag.training { color: var(--accent); }
 .status-tag.injured { color: var(--danger); }
 
+.kassier-badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    background: var(--accent-dim);
+    color: var(--accent);
+    white-space: nowrap;
+}
+
 .btn {
     border: 1px solid var(--accent-dim);
     background: transparent;
